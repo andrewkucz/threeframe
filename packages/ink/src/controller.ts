@@ -1,4 +1,5 @@
 import { Story } from "inkjs";
+import { invalidate, restoreDisplay } from "./internal";
 
 export type CompiledStory = string | Record<string, unknown>;
 export interface NarrativeChoice {
@@ -6,6 +7,17 @@ export interface NarrativeChoice {
   text: string;
   tags: readonly string[];
 }
+/** One entry of a controller's transcript (`history` option). */
+export type HistoryEntry =
+  | {
+      type: "line";
+      /** Increases with every entry of the controller, for keys. */
+      id: number;
+      text: string;
+      tags: readonly string[];
+      speaker: string | null;
+    }
+  | { type: "choice"; id: number; index: number; text: string; tags: readonly string[] };
 export interface NarrativeSnapshot {
   revision: number;
   lineId: number;
@@ -15,6 +27,11 @@ export interface NarrativeSnapshot {
   choices: readonly NarrativeChoice[];
   /** `waiting` while an asynchronous command line runs; the previous passage stays displayed. */
   status: "idle" | "playing" | "choice" | "waiting" | "ended";
+  /**
+   * Lines shown and choices taken, oldest first, when the controller keeps a transcript
+   * (`history` option); otherwise always empty. A new array whenever an entry is added.
+   */
+  history: readonly HistoryEntry[];
 }
 /**
  * A command line: Ink output starting with the command prefix (`>>>` by default), such as
@@ -32,12 +49,23 @@ export interface InkCommand {
  */
 export type InkCommandHandler = (command: InkCommand) => void | PromiseLike<unknown>;
 export interface InkControllerOptions {
+  /**
+   * Identifies the story in saves. Defaults to a fingerprint of the compiled story (for a `Story`
+   * instance, of its JSON, which costs a serialization of the whole story).
+   */
   storyId?: string;
   configure?: (story: Story) => void;
   /** Prefix that marks command lines. `false` displays every line. Defaults to `">>>"`. */
   commandPrefix?: string | false;
   /** Runs command lines; without it, commands are only reported as events and skipped. */
   onCommand?: InkCommandHandler;
+  /**
+   * The Ink flow this controller plays, for parallel conversations in one story (see `InkFlows`).
+   * Omitted or `""`: the story's default flow.
+   */
+  flow?: string;
+  /** Keep a transcript of lines and choices in `snapshot.history`, optionally capped. */
+  history?: boolean | { limit?: number };
 }
 export type NarrativeEvent =
   | { type: "line"; snapshot: NarrativeSnapshot }
@@ -49,26 +77,74 @@ export type NarrativeEvent =
   | { type: "end" }
   | { type: "reset" }
   | { type: "restore" };
+export type NarrativeDisplay = Pick<NarrativeSnapshot, "text" | "tags" | "speaker" | "status">;
 export interface NarrativeSave {
   version: 1;
   storyId: string;
+  /** The whole Ink state: every flow of the story, and its variables. */
   ink: string;
-  display: Pick<NarrativeSnapshot, "text" | "tags" | "speaker" | "status">;
+  display: NarrativeDisplay;
+  /** The transcript, when the controller keeps one. */
+  history?: readonly HistoryEntry[];
 }
 
-function fingerprint(value: string) {
+/** inkjs's own name for the default flow; reserved. */
+const INK_DEFAULT_FLOW = "DEFAULT_FLOW";
+const STATUSES = ["idle", "playing", "choice", "waiting", "ended"];
+
+export function fingerprint(value: string) {
   let hash = 2166136261;
   for (let i = 0; i < value.length; i++) hash = Math.imul(hash ^ value.charCodeAt(i), 16777619);
   return (hash >>> 0).toString(36);
+}
+
+const isStory = (value: unknown): value is Story =>
+  value instanceof Story ||
+  (typeof value === "object" &&
+    value !== null &&
+    typeof (value as Story).Continue === "function" &&
+    typeof (value as Story).SwitchFlow === "function");
+
+/** The flow that is inside an inkjs call on each story, so other flows don't switch under it. */
+const stepping = new WeakMap<Story, string>();
+
+/** Checks a saved display and transcript, throwing if they are malformed. */
+export function validateDisplay(display: unknown, history: unknown) {
+  const value = display as NarrativeDisplay | undefined;
+  if (
+    typeof value?.text !== "string" ||
+    !Array.isArray(value.tags) ||
+    !value.tags.every((tag) => typeof tag === "string") ||
+    !(value.speaker === null || typeof value.speaker === "string") ||
+    !STATUSES.includes(value.status)
+  )
+    return false;
+  if (history === undefined) return true;
+  return (
+    Array.isArray(history) &&
+    history.every(
+      (entry: HistoryEntry) =>
+        (entry?.type === "line" || entry?.type === "choice") &&
+        typeof entry.id === "number" &&
+        typeof entry.text === "string" &&
+        Array.isArray(entry.tags),
+    )
+  );
 }
 
 /** The complete inkjs runtime stays available as `story` for advanced integrations. */
 export class InkController {
   readonly story: Story;
   readonly storyId: string;
+  /** The Ink flow this controller plays; `""` is the default flow. */
+  readonly flow: string;
   private listeners = new Set<() => void>();
   private eventListeners = new Set<(event: NarrativeEvent) => void>();
   private commandPrefix: string | false;
+  /** Whether the story was created for this controller (and may be reset wholesale). */
+  private ownsStory: boolean;
+  private historyLimit: number | null;
+  private historyId = 0;
   /** Replaceable so hosts can wire commands after construction. */
   onCommand: InkCommandHandler | undefined;
   /** Bumped whenever pending command continuations become stale (restart, restore, jump). */
@@ -81,15 +157,37 @@ export class InkController {
     speaker: null,
     choices: [],
     status: "idle",
+    history: [],
   };
 
-  constructor(compiled: CompiledStory, options: InkControllerOptions = {}) {
+  constructor(compiled: CompiledStory | Story, options: InkControllerOptions = {}) {
     this.commandPrefix = options.commandPrefix ?? ">>>";
     this.onCommand = options.onCommand;
-    this.story = typeof compiled === "string" ? new Story(compiled) : new Story(compiled);
+    this.flow = options.flow ?? "";
+    if (this.flow === INK_DEFAULT_FLOW)
+      throw new Error(`"${INK_DEFAULT_FLOW}" is reserved; use "" for the default flow.`);
+    const history = options.history ?? false;
+    this.historyLimit =
+      history === false
+        ? null
+        : typeof history === "object" && history.limit !== undefined
+          ? Math.max(1, Math.floor(history.limit))
+          : Infinity;
+    this.ownsStory = !isStory(compiled);
+    this.story = isStory(compiled)
+      ? compiled
+      : typeof compiled === "string"
+        ? new Story(compiled)
+        : new Story(compiled);
     this.storyId =
       options.storyId ??
-      fingerprint(typeof compiled === "string" ? compiled : JSON.stringify(compiled));
+      fingerprint(
+        isStory(compiled)
+          ? (compiled.ToJson() as string)
+          : typeof compiled === "string"
+            ? compiled
+            : JSON.stringify(compiled),
+      );
     options.configure?.(this.story);
   }
 
@@ -109,7 +207,45 @@ export class InkController {
   private emit(event: NarrativeEvent) {
     this.eventListeners.forEach((listener) => listener(event));
   }
+
+  // Flows -----------------------------------------------------------------------------------------
+
+  /**
+   * Switches the shared story to this controller's flow. Throws if another flow is inside an inkjs
+   * call (e.g. this runs from an external function or variable observer of another flow).
+   */
+  private enter() {
+    const story = this.story;
+    const current = story.state.currentFlowName;
+    if (current === (this.flow || INK_DEFAULT_FLOW)) return;
+    const busy = stepping.get(story);
+    if (busy !== undefined)
+      throw new Error(
+        `Ink flow "${this.flow}" can't run while flow "${busy}" is mid-step (from an external ` +
+          "function or variable observer); defer the call, e.g. with queueMicrotask.",
+      );
+    if (!this.flow) return story.SwitchToDefaultFlow();
+    const fresh = !story.state.aliveFlowNames?.includes(this.flow);
+    story.SwitchFlow(this.flow);
+    // inkjs starts new flows nowhere; start them at the top of the story, like the default flow.
+    if (fresh) story.state.GoToStart();
+  }
+  /** Runs an inkjs call on this controller's flow, marking the story busy meanwhile. */
+  private step<T>(run: () => T): T {
+    this.enter();
+    const story = this.story;
+    const outer = stepping.get(story);
+    stepping.set(story, this.flow);
+    try {
+      return run();
+    } finally {
+      if (outer === undefined) stepping.delete(story);
+      else stepping.set(story, outer);
+    }
+  }
+
   private choices(): NarrativeChoice[] {
+    this.enter();
     return this.story.currentChoices.map((choice) => ({
       index: choice.index,
       text: choice.text.trim(),
@@ -120,6 +256,17 @@ export class InkController {
     this.snapshot = { ...this.snapshot, ...value, revision: this.snapshot.revision + 1 };
     this.listeners.forEach((listener) => listener());
   }
+  /** The transcript with an entry appended, or unchanged when the controller keeps none. */
+  private record(
+    entry:
+      | Omit<Extract<HistoryEntry, { type: "line" }>, "id">
+      | Omit<Extract<HistoryEntry, { type: "choice" }>, "id">,
+  ): readonly HistoryEntry[] {
+    const limit = this.historyLimit;
+    if (limit === null) return this.snapshot.history;
+    const next = [...this.snapshot.history, { ...entry, id: ++this.historyId } as HistoryEntry];
+    return next.length > limit ? next.slice(next.length - limit) : next;
+  }
 
   start = () => {
     if (this.snapshot.status === "idle") this.advance();
@@ -127,7 +274,7 @@ export class InkController {
 
   advance = () => {
     const { status } = this.snapshot;
-    if (status === "ended" || status === "waiting" || this.story.currentChoices.length) return;
+    if (status === "ended" || status === "waiting" || this.choices().length) return;
     this.continueStory([]);
   };
 
@@ -139,12 +286,16 @@ export class InkController {
   private continueStory(tags: string[]) {
     let text = "";
     let steps = 0;
-    while (this.story.canContinue && !text) {
+    while (!text) {
+      this.enter();
+      if (!this.story.canContinue) break;
       if (++steps > 10000) throw new Error("Ink produced too many empty lines in one advance.");
-      const line = (this.story.Continue() ?? "").trim();
-      const lineTags = this.story.currentTags ?? [];
+      const { line, lineTags } = this.step(() => ({
+        line: (this.story.Continue() ?? "").trim(),
+        lineTags: [...(this.story.currentTags ?? [])],
+      }));
       if (this.commandPrefix !== false && line.startsWith(this.commandPrefix)) {
-        const command = { text: line.slice(this.commandPrefix.length).trim(), tags: [...lineTags] };
+        const command = { text: line.slice(this.commandPrefix.length).trim(), tags: lineTags };
         this.emit({ type: "command", command });
         const pending = this.onCommand?.(command);
         if (pending && typeof pending.then === "function") {
@@ -169,15 +320,17 @@ export class InkController {
       tags.push(...lineTags);
     }
     const speakerTag = tags.findLast((tag) => tag.startsWith("speaker:"));
+    const speaker = speakerTag ? speakerTag.slice(8).trim() || null : null;
     const choices = this.choices();
     const status = text ? "playing" : choices.length ? "choice" : "ended";
     this.update({
       text,
       tags,
-      speaker: speakerTag ? speakerTag.slice(8).trim() || null : null,
+      speaker,
       choices,
       status,
       lineId: this.snapshot.lineId + 1,
+      history: text ? this.record({ type: "line", text, tags, speaker }) : this.snapshot.history,
     });
     if (tags.length) this.emit({ type: "tags", tags });
     if (text) this.emit({ type: "line", snapshot: this.snapshot });
@@ -188,21 +341,45 @@ export class InkController {
     const choice = this.choices().find((value) => value.index === index);
     if (!choice) throw new Error(`Choice ${index} is not available.`);
     if (this.snapshot.status === "waiting") return;
-    this.story.ChooseChoiceIndex(index);
+    this.step(() => this.story.ChooseChoiceIndex(index));
+    if (this.historyLimit !== null)
+      this.update({
+        history: this.record({ type: "choice", index, text: choice.text, tags: choice.tags }),
+      });
     this.emit({ type: "choice", choice });
     this.advance();
   };
 
+  /** Continues from a knot or stitch (`knot` or `knot.stitch`); the transcript is kept. */
   jump = (path: string) => {
     this.generation++;
-    this.story.ChoosePathString(path);
+    this.step(() => this.story.ChoosePathString(path));
     this.update({ status: "playing" });
     this.advance();
   };
+  /**
+   * Plays the story from the top again, clearing the transcript. A controller that created its
+   * story resets all of it, variables included. On a shared story (see `InkFlows`) only this
+   * controller's flow starts over: a named flow is recreated, the default flow returns to the top;
+   * variables, visit counts and other flows are kept.
+   */
   restart = () => {
     this.generation++;
-    this.story.ResetState();
-    this.update({ status: "idle", text: "", tags: [], choices: [], speaker: null });
+    if (this.ownsStory) {
+      this.story.ResetState();
+      this.enter();
+    } else if (this.flow) {
+      this.enter();
+      this.story.RemoveFlow(this.flow);
+      this.enter();
+    } else {
+      this.step(() => {
+        this.story.ResetCallstack();
+        this.story.state.ResetOutput();
+        this.story.state.GoToStart();
+      });
+    }
+    this.update({ status: "idle", text: "", tags: [], choices: [], speaker: null, history: [] });
     this.emit({ type: "reset" });
     this.start();
   };
@@ -222,7 +399,7 @@ export class InkController {
     return () => this.story.UnbindExternalFunction(name);
   }
   evaluate(name: string, args: unknown[] = []) {
-    const result: unknown = this.story.EvaluateFunction(name, args);
+    const result: unknown = this.step(() => this.story.EvaluateFunction(name, args));
     this.update({});
     return result;
   }
@@ -231,28 +408,32 @@ export class InkController {
     this.update({ choices: this.choices() });
   };
 
-  save = (): NarrativeSave => ({
-    version: 1,
-    storyId: this.storyId,
-    ink: this.story.state.ToJson(),
-    display: {
-      text: this.snapshot.text,
-      tags: [...this.snapshot.tags],
-      speaker: this.snapshot.speaker,
-      status: this.snapshot.status,
-    },
-  });
+  /**
+   * Saves the Ink state, which covers every flow of the story, with this controller's display. For
+   * several flows of one story, save through `InkFlows` instead.
+   */
+  save = (): NarrativeSave => {
+    this.enter();
+    return {
+      version: 1,
+      storyId: this.storyId,
+      ink: this.story.state.ToJson(),
+      display: {
+        text: this.snapshot.text,
+        tags: [...this.snapshot.tags],
+        speaker: this.snapshot.speaker,
+        status: this.snapshot.status,
+      },
+      ...(this.historyLimit !== null && { history: this.snapshot.history }),
+    };
+  };
 
   restore = (save: NarrativeSave) => {
     if (
       save?.version !== 1 ||
       save.storyId !== this.storyId ||
       typeof save.ink !== "string" ||
-      typeof save.display?.text !== "string" ||
-      !Array.isArray(save.display.tags) ||
-      !save.display.tags.every((tag) => typeof tag === "string") ||
-      !(save.display.speaker === null || typeof save.display.speaker === "string") ||
-      !["idle", "playing", "choice", "waiting", "ended"].includes(save.display.status)
+      !validateDisplay(save.display, save.history)
     ) {
       throw new Error("This save is invalid or belongs to a different story.");
     }
@@ -264,14 +445,33 @@ export class InkController {
       this.story.state.LoadJson(previous);
       throw error;
     }
+    this[restoreDisplay](save.display, save.history);
+  };
+
+  /** @internal Stops pending command continuations, e.g. before the story's state is replaced. */
+  [invalidate]() {
+    this.generation++;
+  }
+  /** @internal Shows a saved display over already-loaded Ink state, resuming a waiting command. */
+  [restoreDisplay](display: NarrativeDisplay, history?: readonly HistoryEntry[]) {
+    this.generation++;
+    const limit = this.historyLimit;
+    const kept =
+      limit === null
+        ? []
+        : limit === Infinity
+          ? [...(history ?? [])]
+          : (history ?? []).slice(-limit);
+    this.historyId = kept.reduce((max, entry) => Math.max(max, entry.id), this.historyId);
     this.update({
-      ...save.display,
-      tags: [...save.display.tags],
+      ...display,
+      tags: [...display.tags],
       choices: this.choices(),
       lineId: this.snapshot.lineId + 1,
+      history: kept,
     });
     this.emit({ type: "restore" });
     // A save taken while a command ran resumes after it; the command itself already happened.
-    if (save.display.status === "waiting") this.continueStory([]);
-  };
+    if (display.status === "waiting") this.continueStory([]);
+  }
 }

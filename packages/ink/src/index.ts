@@ -1,4 +1,5 @@
 export * from "./controller";
+export * from "./flows";
 export * from "./compiler";
 export * from "./react";
 export * from "./Dialogue";

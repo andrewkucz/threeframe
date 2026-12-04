@@ -42,7 +42,7 @@ Controller methods:
 | `start()`                                        | Start if idle; repeated calls do not advance.                       |
 | `advance()`                                      | Continue to one nonempty passage or decision. Never bypass choices. |
 | `choose(index)`                                  | Select a currently available Ink choice, then continue.             |
-| `jump(path)` / `restart()`                       | Jump to a knot/stitch or reset runtime state.                       |
+| `jump(path)` / `restart()`                       | Jump to a knot/stitch or reset runtime state (see flows below).     |
 | `getVariable(name)` / `setVariable(name, value)` | Read/write Ink values, including lists.                             |
 | `observeVariable(name, callback)`                | Returns an unsubscribe function.                                    |
 | `bindExternal(name, callback, lookaheadSafe?)`   | Bind a host function; returns unbind.                               |
@@ -52,7 +52,7 @@ Controller methods:
 | `onEvent(callback)` / `subscribe(callback)`      | Events or snapshot subscription, with unsubscribe.                  |
 | `refresh()`                                      | Notify views after direct changes through `.story`.                 |
 
-`advance()` on the final passage acknowledges the end on the following click. Choices on that passage remain available, while `InkDialogue` waits until reveal and pagination finish before exposing them. `getSnapshot()` includes text, speaker, tags, choices, status, lineId, and revision. A `speaker:` tag applies to its passage; untagged lines use the narrator label. Raw tags and choice tags are preserved.
+`advance()` on the final passage acknowledges the end on the following click. Choices on that passage remain available, while `InkDialogue` waits until reveal and pagination finish before exposing them. `getSnapshot()` includes text, speaker, tags, choices, status, history (with the `history` option), lineId, and revision. A `speaker:` tag applies to its passage; untagged lines use the narrator label. Raw tags and choice tags are preserved.
 
 `save()` returns a versioned object containing Ink JSON and display state. The compiled story fingerprint rejects incompatible saves. The controller does not own a renderer's page/reveal state; `NarrativeGame` additionally saves that, while standalone callers can use the dialogue ref's `save()` and `initialPlayback` on remount.
 
@@ -69,6 +69,39 @@ const controller = new InkController(compiled, {
   onCommand: ({ text }) => (text.startsWith("wait ") ? sleep(Number(text.slice(5))) : run(text)),
 });
 ```
+
+## Parallel conversations
+
+Ink flows let one story run several conversations at once, each with its own position and choices while sharing every variable: a scene on the default flow while chat threads, each a named flow, are left and resumed. `InkFlows` owns the story and hands out one `InkController` per flow:
+
+```ts
+const flows = new InkFlows(compiled, {
+  configure: (story) => story.BindExternalFunction("award", award),
+  defaults: { history: true }, // every flow keeps a transcript
+});
+const scene = flows.flow(); // the default flow
+const ada = flows.flow("chat:ada"); // named flows are created on first use
+const ben = flows.flow("chat:ben");
+
+scene.start();
+ada.jump("ada_hello"); // named flows usually begin at a knot
+ben.jump("ben_hello");
+ada.choose(0); // `~ trust += 1` in Ada's thread is visible to the scene and to Ben's thread
+
+ada.getSnapshot().history; // [{ type: "line", id, text, tags, speaker }, { type: "choice", id, index, text, tags }, …]
+ada.jump("ada_day_two"); // the transcript is kept, so one thread holds many conversations
+
+const save = flows.save(); // { version, storyId, ink, flows: { "": …, "chat:ada": …, "chat:ben": … } }
+flows.restore(save); // every flow's position, display and transcript, and the variables
+```
+
+- **Controllers.** Each one switches the story to its flow before every step, so flows can be advanced in any order; `onCommand` is set per controller, and a flow waiting on an asynchronous command resumes in its own flow. `flows.subscribe` reports changes to any flow. `remove(name)` discards a named flow; `has(name)` and `names` list the flows with controllers (`DEFAULT_FLOW`, `""`, is the default flow, also its key in saves).
+- **Transcripts.** `history: true` (or `{ limit }` to keep the latest entries) records each displayed line and each choice taken in `snapshot.history`, a new array on every entry. Without it, `history` is always empty. `jump` keeps the transcript; `restart` clears it.
+- **Restarting.** On a shared story, `restart()` starts only its own flow over: a named flow is recreated at the top of the story, and the default flow returns to the top. Variables, visit counts and other flows are kept. A controller that created its own story still resets all of it.
+- **New named flows** start at the top of the story, like the default flow.
+- **Reentrancy.** inkjs can't switch flows mid-evaluation, so a controller refuses to step its flow while another flow is inside an inkjs call (from an external function or a variable observer called during `Continue`); defer such calls, e.g. with `queueMicrotask`. Reading snapshots and variables is always fine.
+
+`InkController` also takes a shared `Story` (`new InkController(story, { flow: "side", storyId })`) for hosts that manage the story themselves; without `storyId` it fingerprints the story's JSON, which serializes the whole story. Its `save()` covers every flow's Ink state but only its own display, so save shared stories through `InkFlows`.
 
 ## Dialogue configuration
 
