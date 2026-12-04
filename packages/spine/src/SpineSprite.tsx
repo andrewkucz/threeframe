@@ -1,16 +1,23 @@
 import {
-  SkeletonMesh,
   type AnimationStateListener,
+  type SkeletonMesh,
   type TrackEntry,
 } from "@esotericsoftware/spine-threejs";
 import { useFrame, type ThreeElements } from "@react-three/fiber";
 import { useAsset, useDisposable, type Asset } from "@threeframe/core";
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef } from "react";
-import { MeshBasicMaterial } from "three";
+import {
+  applyAppearance,
+  availableFlipSkins,
+  availableHolds,
+  createSpineMesh,
+  holdAnimations,
+  wornSkin,
+  type SpineMaterialOptions,
+} from "./appearance";
 import type { SpineAppearance, SpineAssetData, SpineRig } from "./assets";
-import { applySlotTints, slotTints, type SpineColors } from "./colors";
-import { flippedSkins, hiddenSlots, resolveSkin, skinNames } from "./skins";
-import { applyHolds, heldAnimations, playAnimation } from "./transitions";
+import { slotTints, type SpineColors } from "./colors";
+import { playAnimation } from "./transitions";
 
 export interface SpineSpriteHandle {
   mesh: SkeletonMesh;
@@ -33,15 +40,6 @@ export interface SpineQueuedAnimation {
   loop?: boolean;
   /** Seconds after the previous entry starts; 0 queues it for when the previous one completes. */
   delay?: number;
-}
-/** Material settings, applied when the skeleton mesh is created. */
-export interface SpineMaterialOptions {
-  alphaTest?: number;
-  depthTest?: boolean;
-  depthWrite?: boolean;
-  toneMapped?: boolean;
-  /** Spine's two-color tint (dark color) support. */
-  twoColorTint?: boolean;
 }
 export interface SpineSpriteProps extends Omit<ThreeElements["group"], "ref"> {
   /** A `spineAsset`, whose `skin`/`attachments` are used when the props are omitted. */
@@ -125,13 +123,7 @@ export const SpineSprite = forwardRef<SpineSpriteHandle, SpineSpriteProps>(funct
     twoColorTint = true,
   } = material ?? {};
   const mesh = useMemo(
-    () =>
-      new SkeletonMesh({
-        skeletonData: data,
-        twoColorTint,
-        materialFactory: (parameters) =>
-          new MeshBasicMaterial({ ...parameters, alphaTest, depthTest, depthWrite, toneMapped }),
-      }),
+    () => createSpineMesh(data, { alphaTest, depthTest, depthWrite, toneMapped, twoColorTint }),
     [data, alphaTest, depthTest, depthWrite, toneMapped, twoColorTint],
   );
   useDisposable(mesh, (value) => {
@@ -178,11 +170,9 @@ export const SpineSprite = forwardRef<SpineSpriteHandle, SpineSpriteProps>(funct
       stateData.setMix(from, to, Math.max(0, seconds));
   }, [mesh, mixDuration, mixKey]);
   // Animations the worn skins hold (that this skeleton has) replace animations in their folder.
-  const heldKey = JSON.stringify(
-    heldAnimations(asset.holds, skin).filter((name) => !!data.findAnimation(name)),
-  );
+  const heldKey = JSON.stringify(availableHolds(data, asset.holds, skin));
   const held = JSON.parse(heldKey) as string[];
-  const base = animation && applyHolds([animation], held)[0];
+  const { base, tracks: heldTracks } = holdAnimations(animation, tracks, held);
   const queueKey = JSON.stringify(queue ?? []);
   useEffect(() => {
     if (base) {
@@ -195,12 +185,7 @@ export const SpineSprite = forwardRef<SpineSpriteHandle, SpineSpriteProps>(funct
     }
     mesh.update(0);
   }, [mesh, base, loop, queueKey]);
-  const trackKey = JSON.stringify(
-    applyHolds(
-      (tracks ?? []).map((track) => track.animation),
-      held.filter((name) => name !== base),
-    ).map((name, i) => ({ ...tracks?.[i], animation: name })),
-  );
+  const trackKey = JSON.stringify(heldTracks);
   // The tracks last applied to this mesh, so unchanged tracks keep playing.
   const applied = useRef<{ mesh: SkeletonMesh; tracks: SpineTrack[] } | null>(null);
   useEffect(() => {
@@ -235,14 +220,16 @@ export const SpineSprite = forwardRef<SpineSpriteHandle, SpineSpriteProps>(funct
   const skinKey = JSON.stringify(skin ?? null);
   // While flipped, the asset's flip skins for the worn skins go on last, so they win.
   // (Ones this skeleton doesn't have are skipped, so several views of a character can share them.)
-  const flipKey = JSON.stringify(
-    flipX ? flippedSkins(asset.flipSkins, skin).filter((name) => !!data.findSkin(name)) : [],
+  const flipKey = JSON.stringify(flipX ? availableFlipSkins(data, asset.flipSkins, skin) : []);
+  const resolvedSkin = useMemo(
+    () =>
+      wornSkin(
+        data,
+        JSON.parse(skinKey) as string | string[] | null,
+        JSON.parse(flipKey) as string[],
+      ),
+    [data, skinKey, flipKey],
   );
-  const resolvedSkin = useMemo(() => {
-    const worn = JSON.parse(skinKey) as string | string[] | null;
-    const flips = JSON.parse(flipKey) as string[];
-    return resolveSkin(data, flips.length ? [...skinNames(worn), ...flips] : worn);
-  }, [data, skinKey, flipKey]);
   const attachmentKey = JSON.stringify(attachments ?? {});
   const colorKey = JSON.stringify(colors ?? {});
   const tints = useMemo(
@@ -251,19 +238,13 @@ export const SpineSprite = forwardRef<SpineSpriteHandle, SpineSpriteProps>(funct
   );
   // Depends on `animation` because clearing it resets the setup pose, which drops the overrides.
   useEffect(() => {
-    const { skeleton } = mesh;
-    skeleton.setSkin(resolvedSkin);
-    skeleton.setupPoseSlots();
-    for (const [slot, name] of Object.entries(
-      JSON.parse(attachmentKey) as Record<string, string | null>,
-    ))
-      skeleton.setAttachment(slot, name);
-    applySlotTints(skeleton, tints);
-    // Transparent rather than detached, so animations keying the attachment can't show it.
-    for (const name of hiddenSlots(asset.hides, JSON.parse(skinKey) as string[] | null)) {
-      const slot = skeleton.findSlot(name);
-      if (slot) slot.pose.color.a = 0;
-    }
+    applyAppearance(mesh.skeleton, {
+      skin: resolvedSkin,
+      worn: JSON.parse(skinKey) as string | string[] | null,
+      attachments: JSON.parse(attachmentKey) as Record<string, string | null>,
+      tints,
+      hides: asset.hides,
+    });
     mesh.update(0);
   }, [mesh, resolvedSkin, skinKey, asset.hides, attachmentKey, tints, base]);
   useEffect(() => {

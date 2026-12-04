@@ -144,6 +144,33 @@ const bubble = useRef<HTMLDivElement>(null);
 
 `onFrame` runs every frame, so write positions straight to elements (or a small store) rather than React state. `boneWorldPosition(mesh, anchor)` gives the world-space point for imperative use.
 
+## Snapshots
+
+Portraits, thumbnails and profile pictures come from the same rig, rendered to an image outside any canvas. `useSpineSnapshot(asset, options)` loads the asset through the nearest `AssetProvider` (so wrap it in `Suspense`) and returns an object URL for an `<img>`, or null while it renders:
+
+```tsx
+function Portrait() {
+  const url = useSpineSnapshot(heroine, {
+    skin: ["body/base", "clothes/top/shirt"],
+    colors: { hair: "#2e1a0e" },
+    animation: "idle",
+    tracks: [{ animation: "smile" }],
+    crop: { kind: "bone", bone: "head", width: 260, height: 260, offset: [0, 40] },
+    width: 96,
+    height: 96,
+    pixelRatio: 2,
+  });
+  return url ? <img src={url} width={96} height={96} alt="" /> : null;
+}
+```
+
+- **Look:** `skin`, `colors` and `attachments` (each defaulting to the asset's), plus the asset's color groups, hidden slots, flip skins and held animations, exactly as `SpineSprite` applies them. `flipX` mirrors her and wears the flip skins.
+- **Pose:** `animation` sampled at `time` seconds (default 0; omit for the setup pose), and `tracks` above it, each with its own `alpha`, `loop` and `time`. Physics rests.
+- **Crop:** `{ kind: "bounds", padding }` frames everything drawn (fully transparent slots aside); `{ kind: "bone", bone, width, height, offset }` is a box in skeleton units centered on a bone (the offset's x mirrors with `flipX`); `{ kind: "rect", x, y, width, height }` is a box in skeleton units, y up.
+- **Output:** `width`/`height` in pixels (the crop fits inside, centered, with transparent margins; give one side to derive the other, or neither for one pixel per skeleton unit), `pixelRatio`, `background` (transparent by default), and `type`/`quality`.
+
+Each distinct asset, look and options renders once; a small cache serves repeats, and `clearSpineSnapshots()` empties it. Each hook's URL is revoked when its options change or it unmounts. `snapshotSpine(data, options, rig)` renders loaded `SpineAssetData` to a `Blob` imperatively; pass the asset as `rig` for its look. All snapshots share one offscreen `WebGLRenderer`, created on first use and rendering one at a time, since browsers cap live WebGL contexts; `disposeSnapshotRenderer()` releases it. Without WebGL, snapshots reject with an error and the hook stays null. `snapshotView`, `snapshotCrop`, `visibleBounds` and `poseSnapshotMesh` expose the steps for custom renderers, and `createSpineMesh`, `applyAppearance`, `wornSkin`, `availableFlipSkins`, `availableHolds` and `holdAnimations` are the pieces `SpineSprite` uses to dress and pose a skeleton.
+
 ## Hit zones
 
 To click, hover or drag on parts of a character, give its bones hit zones. `SpineBoneZones` (or the `useBoneZones` hook) projects them onto the canvas every frame, as circles and capsules in CSS pixels, and `hitTestZones` from `@threeframe/core` finds the one under the pointer. Radii are in skeleton units and scale with the sprite. A zone is:
