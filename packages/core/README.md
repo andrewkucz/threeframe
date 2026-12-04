@@ -61,3 +61,13 @@ A `FileSource` is `{ id, fetch(path, signal?) => Promise<Response>, list?() }`, 
 - `wrapText`, `paginateText`, `graphemes`, `revealStops`: pure layout utilities. Wrapping takes an explicit measurement function, so tests and renderers can use consistent font metrics. A grapheme wider than a whole line is placed intact on its own line.
 
 Font assets are registered with `document.fonts` before preloading finishes. Dialogue uses the same family name for measurement and drawing. Preloading avoids font swaps; dialogue also responds to browser `loadingdone` events.
+
+## Projecting onto the canvas
+
+`projectToCanvas(point, camera, size)` maps a world-space point to CSS pixels from the canvas's top-left corner, with `visible` false outside the canvas or the camera's depth range. Inside a `Canvas`, `useCanvasProjection(points, onFrame)` projects named points (read fresh every frame, so animated objects work) and calls `onFrame` after each frame, for DOM overlays that follow scene content. `objectPointToWorld(object, x, y)` turns a point in an object's local space into world space.
+
+## Hit zones
+
+`ZoneShape` is a circle (`{ kind: "circle", x, y, r }`) or a capsule (`{ kind: "capsule", ax, ay, bx, by, r }`), in any one 2D space. `hitTestZones(zones, point, { snap, accept, priority })` returns the zone under a point, or the nearest one within `snap` as a magnet, with its signed `distance`, `inside`, and `snap`, the nearest point of its core. Zones the point is inside win over zones it's only near; among those, `priority` and then the closest core win, so a small zone over a big one wins near its own center. `zoneDistance`, `zoneCore` and `zoneCenter` are the underlying geometry.
+
+`projectZoneToCanvas(zone, camera, size)` maps a world-space `WorldZone` onto the canvas, and `useCanvasZones(zones, onFrame)` does it every frame inside a `Canvas`, for zones that follow scene objects.
