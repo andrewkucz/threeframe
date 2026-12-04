@@ -58,6 +58,7 @@ Name skins with editor folders (`clothes/top/shirt1`, `clothes/bottom/skirt1`, �
 const data = useSpineData(character); // SkeletonData, through Suspense
 const folders = skinFolders(data); // [{ path: "clothes/top", label: "top", skins: [{ name, label }] }, …]
 const slots = slotAttachments(data, outfit); // [{ slot, bone, setup, attachments: [...] }, …]
+const drawn = skinSlots(data, "clothes/top/shirt1"); // ["shirt", "shirt-accent"]: slots the skin itself fills
 
 <SpineSprite asset={character} skin={outfit} attachments={{ mouth: "mouth2", hat: null }} />;
 ```
@@ -120,6 +121,55 @@ spineAsset({
 ```
 
 A via can be a held pose (a single key, which the track holds for its mix duration) or a transition animation that starts on `from`'s pose and ends on `to`'s. Transition animations can also key the moment a part changes layer, such as hands moving from front slots to slots behind the body. `playAnimation(state, track, animation, loop, transitions)` does the same for imperative use.
+
+## Bone anchors
+
+DOM overlays (speech bubbles, prompts, markers on a limb) can follow a character as it animates, turns and mirrors. `SpineBoneAnchors` (or the `useBoneAnchors` hook), placed inside the canvas next to the sprite, projects bones onto the canvas every frame, in CSS pixels from its top-left corner. An anchor is a bone name, or a bone plus an offset along the bone's own axes; bones a skeleton lacks are left out, so one list can serve several skeletons of a character:
+
+```tsx
+const sprite = useRef<SpineSpriteHandle>(null);
+const bubble = useRef<HTMLDivElement>(null);
+
+<SceneCanvas>
+  <SpineSprite ref={sprite} asset={heroine} />
+  <SpineBoneAnchors
+    sprite={sprite}
+    anchors={{ face: { bone: "head", x: 60 }, hand: "lefthand" }}
+    onFrame={({ face }) => {
+      if (face) bubble.current!.style.transform = `translate(${face.x}px, ${face.y}px)`;
+    }}
+  />
+</SceneCanvas>;
+```
+
+`onFrame` runs every frame, so write positions straight to elements (or a small store) rather than React state. `boneWorldPosition(mesh, anchor)` gives the world-space point for imperative use.
+
+## Hit zones
+
+To click, hover or drag on parts of a character, give its bones hit zones. `SpineBoneZones` (or the `useBoneZones` hook) projects them onto the canvas every frame, as circles and capsules in CSS pixels, and `hitTestZones` from `@threeframe/core` finds the one under the pointer. Radii are in skeleton units and scale with the sprite. A zone is:
+
+- `{ at, radius }`: a circle around a bone anchor;
+- `{ from, to, radius }`: a capsule between two anchors;
+- `{ along, radius, start?, end? }`: a capsule along a bone, from `start` to `end` of its length (0 to 1), which bends with the limb.
+
+```tsx
+const zones = useRef<Record<string, ZoneShape>>({});
+
+<SpineBoneZones
+  sprite={sprite}
+  zones={{
+    head: { at: { bone: "head", x: 60 }, radius: 70 },
+    waist: { from: "hip", to: "chest", radius: 90 },
+    shin: { along: "leftshin", radius: 40 },
+  }}
+  onFrame={(shapes) => (zones.current = shapes)}
+/>;
+
+// In a pointer handler, with x and y relative to the canvas:
+const hit = hitTestZones(zones.current, { x, y }, { snap: 24, accept: (name) => name !== "head" });
+```
+
+Zones whose bones a skeleton lacks are left out. `boneZoneWorld(mesh, zone)` gives a zone in world space for imperative use.
 
 ## Colors
 

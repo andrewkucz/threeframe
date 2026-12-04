@@ -112,6 +112,23 @@ export function slotAttachments(
   });
 }
 
+/**
+ * Names of the slots a skin has attachments for, in draw order, without the default skin's. Useful
+ * for showing only the controls (such as color groups) that matter to a worn skin.
+ */
+export function skinSlots(data: SkeletonData, skin: string | readonly string[]): string[] {
+  const resolved = resolveSkin(data, skin);
+  if (!resolved) return [];
+  const entries: SkinEntry[] = [];
+  return data.slots
+    .filter((slot) => {
+      entries.length = 0;
+      resolved.getAttachmentsForSlot(slot.index, entries);
+      return entries.length > 0;
+    })
+    .map((slot) => slot.name);
+}
+
 /** Slot names to hide, by the skin name or skin folder that hides them. */
 export type SpineSlotHides = Readonly<Record<string, readonly string[]>>;
 

@@ -29,9 +29,12 @@ export function LabScene({
   fit = "contain",
   scenePreview = false,
   background,
+  overlay,
 }: {
   assets: readonly Asset<any>[];
   children: ReactNode;
+  /** DOM laid over the canvas, e.g. labels following bone anchors. */
+  overlay?: ReactNode;
   fit?: Camera2DProps["fit"];
   scenePreview?: boolean;
   /** CSS color behind the transparent scene canvas. */
@@ -73,6 +76,7 @@ export function LabScene({
               <Suspense fallback={null}>{children}</Suspense>
             </SceneCanvas>
           </AssetProvider>
+          {overlay}
         </SceneErrorBoundary>
       ) : (
         <div className="loading" role="status">

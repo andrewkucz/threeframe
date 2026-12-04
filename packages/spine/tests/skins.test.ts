@@ -7,6 +7,7 @@ import {
   resolveSkin,
   skinFolders,
   skinNames,
+  skinSlots,
   slotAttachments,
 } from "../src/skins";
 
@@ -91,6 +92,13 @@ describe("slotAttachments", () => {
       [],
       ["smile", "frown"],
     ]);
+  });
+});
+
+describe("skinSlots", () => {
+  it("lists the slots a skin draws in, without the default skin's", () => {
+    expect(skinSlots(data, "hats/crown")).toEqual(["hat"]);
+    expect(skinSlots(data, ["base", "hats/cap"])).toEqual(["body", "hat"]);
   });
 });
 
