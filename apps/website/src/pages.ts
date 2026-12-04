@@ -46,6 +46,14 @@ export const pages: Page[] = [
     load: () => import("./pages/SpineSpritePage"),
   },
   {
+    path: "stage-overlay",
+    icon: "assets",
+    label: "Stage overlay & snapshots",
+    package: "core",
+    description: "Lay DOM out in the stage's design units, and render Spine portraits to images.",
+    load: () => import("./pages/StageOverlayPage"),
+  },
+  {
     path: "scene-assets",
     icon: "assets",
     label: "Scene & assets",
