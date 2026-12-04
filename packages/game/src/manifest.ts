@@ -122,6 +122,8 @@ export interface CharacterManifest {
   colors?: Readonly<Record<string, string>>;
   /** Looping idle animation. */
   animation?: string;
+  /** Looping animations held on upper tracks while at rest, e.g. an arm pose or a blink cycle. */
+  overlays?: readonly string[];
   /** On-stage scale. */
   scale?: number;
   /** Baseline Y in design units; defaults to the stage's `floor`. */
@@ -192,30 +194,34 @@ export interface SceneOutcome {
 }
 export const OUTCOME_FLOWS = ["end-level", "end-game", "game-over"] as const;
 
-export interface SceneManifest {
+/** A scene's stage setup and what runs it: everything `SceneRunner` needs besides the story. */
+export interface StageScene {
   id: string;
   title?: string;
   /** Defaults to `ink`. */
   kind?: SceneKind;
+  /** `custom` scenes: id of the registered component that runs the scene. */
+  component?: string;
+  /** `custom` scenes: settings passed to the component, checked against its prop schema. */
+  props?: Readonly<Record<string, unknown>>;
+  /** Backdrop id when the scene starts; omitted keeps the current one. */
+  backdrop?: string;
+  /** Characters on stage when the scene starts. */
+  cast?: readonly SceneCast[];
+  /** Music file that starts with the scene. */
+  music?: string;
+}
+
+export interface SceneManifest extends StageScene {
   /**
    * Package-relative `.ink` source or compiled `.json` story. Required for `ink` scenes; optional
    * for `custom` scenes, whose component plays its knots.
    */
   script?: string;
-  /** `custom` scenes: id of the registered component that runs the scene. */
-  component?: string;
-  /** `custom` scenes: settings passed to the component, checked against its prop schema. */
-  props?: Readonly<Record<string, unknown>>;
   /** Wiring for named outcomes. Unwired outcomes continue to the scene's usual successor. */
   outcomes?: Readonly<Record<string, SceneOutcome>>;
-  /** Backdrop id when the scene starts. */
-  backdrop?: string;
-  /** Characters on stage when the scene starts. */
-  cast?: readonly SceneCast[];
   /** Scene id (in the same level) to play next; defaults to the next scene in order. */
   next?: string;
-  /** Package-relative music file that starts with the scene. */
-  music?: string;
 }
 
 export interface LevelManifest {
@@ -256,7 +262,17 @@ export interface SaveManifest {
   autosave?: boolean;
 }
 
-export interface GameManifest {
+/**
+ * What a stage needs to know about a game: its design size and marks, its characters and its
+ * backdrops. A manifest is one; games without packages build one in code.
+ */
+export interface StageWorld {
+  stage?: StageManifest;
+  characters?: Readonly<Record<string, CharacterManifest>>;
+  backdrops?: Readonly<Record<string, BackdropManifest>>;
+}
+
+export interface GameManifest extends StageWorld {
   format: typeof MANIFEST_FORMAT;
   formatVersion: typeof MANIFEST_VERSION;
   /** Stable identity; saves only load into the game with the same id. */
@@ -266,10 +282,7 @@ export interface GameManifest {
   version?: string;
   author?: string;
   description?: string;
-  stage?: StageManifest;
   state?: { variables?: Readonly<Record<string, VariableDefinition>> };
-  characters?: Readonly<Record<string, CharacterManifest>>;
-  backdrops?: Readonly<Record<string, BackdropManifest>>;
   levels: readonly LevelManifest[];
   /** Ends the game as lost once true, checked whenever state changes. */
   gameOverWhen?: Condition;
@@ -422,6 +435,12 @@ export function validateManifest(value: unknown, files?: readonly string[]): Man
         }
       }
     }
+    if (
+      character.overlays !== undefined &&
+      (!Array.isArray(character.overlays) ||
+        !character.overlays.every((name) => typeof name === "string"))
+    )
+      error(`${at}.overlays`, "Expected a list of animation names.");
     for (const [name, outfit] of Object.entries(
       isRecord(character.outfits) ? character.outfits : {},
     )) {

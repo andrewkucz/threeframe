@@ -3,6 +3,7 @@
 Players built from `@threeframe/core`, `@threeframe/ink`, `@threeframe/spine` and `@threeframe/game`:
 
 - **`GamePlayer`** renders a `@threeframe/game` session: a whole game package with levels, scenes, directives, state, menus and saves. Use it for full games.
+- **`ScenePlayer`** renders a `SceneRunner`: the stage, dialogue and custom scenes with no menus, for games that bring their own structure and UI.
 - **`NarrativeGame`** plays a single Ink story with a `GameDefinition` (below), for simpler embeds.
 
 ## GamePlayer
@@ -38,7 +39,7 @@ Customize it with:
 - `effects`: renderers for custom one-shot effect types queued by custom directives. Each gets `{ effect, width, height, done }`.
 - `children` (R3F nodes inside the stage camera), `overlay` (DOM nodes over it), `audio` (`{ muted, volume }` or `false`), `keyboard`, `paused`, `store`, `onWarning`.
 
-For a different interface entirely, use the pieces: `StageView` (stage renderer, inside a `SceneCanvas`; `StageActors` exposes its live sprites), `CharacterSprite`, `CustomSceneView` and `CustomSceneOverlay`, `Weather`, `useGameSnapshot(session)`, `useSaveSlots(store)`, `useStageAudio(pkg, stage)`, `gameAssets(pkg)` and `Tween`.
+For a different interface entirely, use [`ScenePlayer`](#sceneplayer) with `session.runner`, or the pieces: `StageView` (stage renderer for a `world` and its file `source`, inside a `SceneCanvas`; `StageActors` exposes its live sprites), `CharacterSprite`, `CustomSceneView` and `CustomSceneOverlay`, `Weather`, `useGameSnapshot(session)`, `useRunnerSnapshot(runner)`, `useSaveSlots(store)`, `useStageAudio(pkg, stage)`, `gameAssets(pkg)` and `stageAssets(world, source)` (asset descriptors for every sprite and image backdrop, cached per world) and `Tween`.
 
 See the [root quick start](../../README.md#your-first-game) for a working definition.
 
@@ -77,6 +78,28 @@ const session = useGameSession(pkg, { customScenes: [lockpick] });
 Both parts get `{ props, scene }`. The scene context has `paused` (menus) and `talking` (a conversation has the input), `dialogue`, `say`, `directive`, `wait`, `complete`, variables (`useVariable`, `getVariable`, `setVariable`), scene state shared by both parts (`useSceneState`, or `useSaved` to include it in saves; `restored` says the scene resumed from one), `useExternal`, `useCharacter`, `asset.texture/json/text(path)` descriptors for `useAsset`, and the stage size. Nested components reach it with `useCustomScene()`; `<SceneCharacter id x y animation />` draws a manifest character the scene positions itself.
 
 Keyboard: Space/Enter and number keys go to a conversation while one is on screen, and otherwise reach the scene. The DOM overlay ignores pointer events except on buttons, inputs, links and `[data-interactive]`, so the canvas below stays clickable. A component that throws shows the error screen, whose Retry restarts the scene.
+
+## ScenePlayer
+
+`ScenePlayer` draws a `SceneRunner` (see `@threeframe/game`): the stage in a `SceneCanvas` that fills its parent, the dialogue box for the running scene's story, and a custom scene's canvas and DOM parts. It has no title screen, menus, HUD or saves, so the host builds its own interface around it, typically in a `StageFrame` from `@threeframe/core` with `StageLayer`s of DOM in design pixels over the canvas.
+
+```tsx
+import { AssetProvider, StageFrame, StageLayer } from "@threeframe/core";
+import { ScenePlayer, StageActors } from "@threeframe/engine";
+
+const actors = new StageActors(); // live sprites, e.g. for bone anchors over characters
+
+<AssetProvider store={store}>
+  <StageFrame width={1280} height={720}>
+    <ScenePlayer runner={runner} store={store} actors={actors} dialogue={{ preset: "visualNovel" }}>
+      {/* R3F nodes inside the stage camera */}
+    </ScenePlayer>
+    <StageLayer>{/* HUD, markers, a phone… in design pixels */}</StageLayer>
+  </StageFrame>
+</AssetProvider>;
+```
+
+Sprites and image backdrops load through `store` from `source` (plain URLs by default); share the host's store so assets it preloaded with `stageAssets(world, source)` are reused. `dialogue` takes `InkDialogue` options over a layout scaled to the world's design size, with speakers from its characters. `hideDialogue`, `paused`, `ready` (draws only the background until true), `effects`, `dialogueRef` (for keyboard input), `hideCustom`, `onSceneError`, `onError` and `onWarning` complete it. `GamePlayer` is a `ScenePlayer` of `session.runner` plus menus.
 
 ## GameDefinition
 

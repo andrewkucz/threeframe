@@ -6,5 +6,6 @@ export * from "./game/weather";
 export * from "./game/StageView";
 export * from "./game/hooks";
 export * from "./game/ui";
+export * from "./game/ScenePlayer";
 export * from "./game/GamePlayer";
 export * from "./game/custom";

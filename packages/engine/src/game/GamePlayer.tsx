@@ -1,21 +1,7 @@
-import {
-  AssetProvider,
-  SceneCanvas,
-  useAssetProgress,
-  useOwnedAssetStore,
-  type AssetStore,
-} from "@threeframe/core";
+import { useAssetProgress, useOwnedAssetStore, type AssetStore } from "@threeframe/core";
 import { stageSize, type GameSession } from "@threeframe/game";
+import { mergeDialogueOptions, type DialogueHandle, type InkDialogueProps } from "@threeframe/ink";
 import {
-  InkDialogue,
-  mergeDialogueOptions,
-  resolveDialoguePreset,
-  type DialogueHandle,
-  type InkDialogueProps,
-  type SpeakerStyle,
-} from "@threeframe/ink";
-import {
-  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -25,9 +11,9 @@ import {
   type ReactNode,
 } from "react";
 import { gameAssets } from "./assets";
-import { CustomSceneOverlay, CustomSceneView } from "./custom";
 import { useGameSnapshot, useStageAudio, type StageAudioOptions } from "./hooks";
-import { StageActors, StageView, type StageViewProps } from "./StageView";
+import { ScenePlayer, type SceneDialogueOptions } from "./ScenePlayer";
+import { StageActors, type StageViewProps } from "./StageView";
 import {
   defaultGameLabels,
   defaultGameUI,
@@ -184,27 +170,15 @@ export function GamePlayer({
       node.focus({ preventScroll: true });
   }, [phase, menu, talkingKey]);
 
-  const speakers = useMemo(() => {
-    const result: Record<string, SpeakerStyle> = {};
-    for (const [id, character] of Object.entries(manifest.characters ?? {}))
-      result[id] = { name: character.name, ...(character.color && { color: character.color }) };
-    return result;
-  }, [manifest]);
-  const dialogueOptions = useMemo(() => {
-    const fromManifest = (manifest.dialogue ?? {}) as DialogueOptions;
-    const { preset, ...own } = mergeDialogueOptions<DialogueOptions>(fromManifest, dialogue ?? {});
-    return mergeDialogueOptions<DialogueOptions>(
-      {
-        width: width * 0.875,
-        height: height * 0.292,
-        padding: (width * 28) / 1280,
-        position: [0, -height * 0.306, 100],
-      },
-      resolveDialoguePreset(preset) as DialogueOptions,
-      { speakers },
-      own,
-    );
-  }, [manifest, dialogue, speakers, width, height]);
+  // The manifest's dialogue options, under the player's own.
+  const dialogueOptions = useMemo(
+    () =>
+      mergeDialogueOptions<SceneDialogueOptions>(
+        (manifest.dialogue ?? {}) as SceneDialogueOptions,
+        (dialogue ?? {}) as SceneDialogueOptions,
+      ),
+    [manifest, dialogue],
+  );
 
   const screenProps: GameScreenProps = {
     session,
@@ -214,14 +188,8 @@ export function GamePlayer({
     openMenu,
     onError: reportUiError,
   };
-  const controller = snapshot.controller;
   const playing = snapshot.phase === "playing";
   const custom = playing ? snapshot.custom : null;
-  // Custom scenes show their conversations one at a time; Ink scenes show their whole story.
-  const talk = custom ? custom.talk : controller;
-  const talkKey = custom
-    ? `custom:${custom.handle.id}:${custom.talkId}`
-    : `${controller?.storyId}${String(snapshot.scene?.id)}`;
   const onSceneError = useCallback(
     (error: Error) => {
       const id = session.getSnapshot().custom?.handle.id;
@@ -278,61 +246,25 @@ export function GamePlayer({
       onPointerDown={() => root.current?.focus({ preventScroll: true })}
     >
       {!unstyled && <style>{gameStyles}</style>}
-      <div className="tf-game-canvas">
-        <SceneCanvas
-          width={width}
-          height={height}
-          fallback={<div role="alert">WebGL is required.</div>}
-        >
-          <AssetProvider store={store}>
-            {ready && (
-              <Suspense fallback={null}>
-                <StageView
-                  pkg={pkg}
-                  stage={snapshot.stage}
-                  paused={paused}
-                  effects={effects}
-                  onWarning={stageWarning}
-                  actors={actors}
-                >
-                  {custom && !failedScene && (
-                    <CustomSceneView
-                      key={custom.handle.id}
-                      session={session}
-                      custom={custom}
-                      paused={paused}
-                      actors={actors}
-                      onError={onSceneError}
-                    />
-                  )}
-                  {children}
-                </StageView>
-                {playing && talk && snapshot.stage.dialogue.visible && (
-                  <InkDialogue
-                    key={talkKey}
-                    {...dialogueOptions}
-                    controller={talk}
-                    ref={dialogueRef}
-                    paused={paused}
-                    onError={reportUiError}
-                  />
-                )}
-              </Suspense>
-            )}
-          </AssetProvider>
-        </SceneCanvas>
-      </div>
-      {custom && ready && !failedScene && (
-        <CustomSceneOverlay
-          key={custom.handle.id}
-          session={session}
-          custom={custom}
-          paused={paused}
-          actors={actors}
-          onError={onSceneError}
-          store={store}
-        />
-      )}
+      <ScenePlayer
+        runner={session.runner}
+        source={pkg.source}
+        store={store}
+        dialogue={dialogueOptions}
+        hideDialogue={!playing}
+        effects={effects}
+        paused={paused}
+        ready={ready}
+        actors={actors}
+        dialogueRef={dialogueRef}
+        hideCustom={!!failedScene}
+        onSceneError={onSceneError}
+        onError={reportUiError}
+        onWarning={stageWarning}
+        className="tf-game-canvas"
+      >
+        {children}
+      </ScenePlayer>
       {playing && Hud && <Hud {...screenProps} />}
       {playing && !menu && MenuButton && <MenuButton {...screenProps} />}
       {overlay}

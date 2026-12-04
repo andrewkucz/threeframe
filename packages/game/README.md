@@ -2,6 +2,8 @@
 
 The headless model of a narrative game: a portable **package** of files described by a manifest, made of **levels** of **scenes**, each scene an Ink script whose **directives** drive a serializable **stage**. A `GameSession` plays it, keeps **state variables** and **progress**, and **saves** to pluggable storage. Nothing here renders; `@threeframe/engine`'s `GamePlayer` draws a session with Three.js and DOM menus, and you can build your own UI on the same session.
 
+The session is one way to put the pieces together. Games with their own structure (free roaming, a calendar, a phone, several conversations at once) use the pieces directly: a [`SceneRunner`](#scene-runner) plays scenes on a stage without a package, [variable stores](#variables) put the game's own state in front of Ink, and a [`Calendar`](#calendar) keeps days and time slots.
+
 ## Packages
 
 A package is a folder with a `game.json` manifest at its root. Every path in the manifest is relative to that root, so the same package plays from a web folder, a zip archive, or memory.
@@ -82,6 +84,7 @@ Loading validates the manifest and, for enumerable sources, that every reference
       },
       "colors": { "hair": "#2e1a0e" }, // by the sprite's colorGroups (see @threeframe/spine)
       "animation": "idle",
+      "overlays": ["breathe"], // looping animations blended on upper tracks (see `overlay`)
     },
   },
   "backdrops": {
@@ -154,6 +157,7 @@ Grammar: `name positional… key=value… flag…`; quote values with spaces. In
 | `move <char> <at> [duration] [ease] [wait]`                                          | Moves to a named mark or X                          |
 | `anim <char> <name> [loop=false] [then=<name>]`                                      | Plays an animation (aliases `animation`, `play`)    |
 | `overlay <char> <anim…\|none>`                                                       | Blends looping animations on upper tracks           |
+| `expression <char> <anim\|none>`                                                     | Plays a face (or any one-shot) above, and holds it  |
 | `wear` / `remove` / `outfit <char> …`                                                | Mix-and-match skins by editor folder; named outfits |
 | `attach <char> <slot> <name\|none\|reset>`                                           | Slot attachment override                            |
 | `color <char> <group>=<preset\|color\|reset>...`                                     | Recolor parts by the sprite's color groups          |
@@ -186,7 +190,7 @@ const session = new GameSession(pkg, {
 });
 ```
 
-A directive's `run` gets a context to update the stage, queue one-shot effects (renderers pick them up by type), read and set variables, `wait`, and change flow. Returning a promise from a command line holds the story until it settles. Definitions with an existing name replace the built-in.
+A directive's `run` gets a context with the `world` (characters, backdrops, stage settings) to update the stage, queue one-shot effects (renderers pick them up by type), read and set variables, `wait`, and change flow. Returning a promise from a command line holds the story until it settles. Definitions with an existing name replace the built-in.
 
 `lintScript(source, { manifest, directives })` reports unknown directives, characters, backdrops, positions, scenes and variables with line and column, for editors.
 
@@ -254,3 +258,79 @@ Phases: `title` → `playing` → `level-complete` (`proceed()`) → … → `cr
 `SaveStore` keeps manual slots plus one autosave slot over a `Persister` — `{ get, set, remove }`, sync or async — defaulting to `localStorage` (`memoryPersister()` for tests). `list()`, `read`, `write`, `delete` and `latest()`; subscribe for menus.
 
 A `SaveFile` is portable JSON (`format: "threeframe.save"`, `version: 1`): game id and version, timestamp, label, phase, progress (level, scene, completed scenes and levels, ending, playtime, variables at level start), variables, and optionally the exact scene state (Ink state and stage). If the scene's script changed since, the save resumes at the start of that scene instead. `serializeSave`, `saveFileName` and `parseSave(text, manifest)` export and import saves as files.
+
+## Scene runner
+
+`GameSession` plays each scene with a `SceneRunner`, which you can also use on its own. It plays one scene at a time on a stage that persists between scenes, running directives, custom scenes and outcomes, and needs only a `StageWorld`: the `characters`, `backdrops` and `stage` settings of a manifest, without levels or files. A `StageScene` is a scene's presentation (`id`, `backdrop`, `cast`, `music`, and `kind`, `component` and `props` for custom scenes); scripts come with each start.
+
+```ts
+import { SceneRunner, sceneStage } from "@threeframe/game";
+
+const runner = new SceneRunner({
+  world: { stage: { width: 1280, height: 720 }, characters, backdrops },
+  variables, // a VariableStore (below); scripts read and write it as Ink variables
+  externals: { roll: (sides: number) => 1 + Math.floor(Math.random() * sides) },
+  customScenes: [lockpick],
+});
+runner.onEvent((event) => log(event)); // scene-start, scene-end, directive, narrative, warning, error
+
+const end = await runner.play(
+  { id: "harbor", backdrop: "dusk", cast: [{ id: "ada", at: "left" }] },
+  { story: compiled, knot: "arrival" }, // or a loader: (signal) => fetchCompiled(…)
+);
+end?.action; // { type: "end-scene", outcome: "won" }, a goto…; null if the script just ran out
+
+runner.setStage(sceneStage(world, { id: "harbor-idle", backdrop: "dusk" })); // between scenes
+```
+
+`play` resolves when the scene ends, or with null when it is stopped or replaced by another `start`. `start` resolves as soon as the scene is running and reports its end with a `scene-end` event. The runner never chooses what plays next: `goto`, `end_scene`, `end_level`, `game_over` and `end_game` end the scene and come back as its `action`, for the host to act on. `getSnapshot()` has the scene, its `controller`, the custom scene, the stage, `loading`, `paused` and `error`.
+
+`story` can also be an `InkController`, such as a flow of a story the whole game shares (`InkFlows` in `@threeframe/ink`). The runner then plays it from `knot` and hands it back when the scene ends: while the scene plays it takes the controller's command lines (`>>>`) and binds the scene type's externals, and restores both afterwards. Variables are the host's to bind, since the story outlives the scene. Stories the runner compiles or loads get their variables bound for the scene.
+
+`saveScene()` returns the stage and, for stories the runner made, the exact story position (`{ stage, narrative?, custom? }`); `start(scene, { story, restore })` resumes it. A shared story is saved by its host, so restoring with a controller only restores the stage. `run(text)` runs a directive, `updateStage(fn)` changes the stage directly, and `setPaused`, `setSkipping` and `stop` cover menus and fast-forward.
+
+## Variables
+
+A `VariableStore` is what scenes read and write as Ink variables: `values()`, `get`, `set` and `subscribe`. Writes are coerced to each variable's type and clamped to its range.
+
+```ts
+import { bindVariables, createVariableStore, projectVariables } from "@threeframe/game";
+
+// Flat variables with definitions, like a manifest's `state.variables`:
+const variables = createVariableStore({ coins: { type: "number", default: 0, min: 0 } });
+
+// Or Ink variables projected from your own structured state, which stays the source of truth:
+const variables = projectVariables(store, {
+  money: { type: "number", min: 0, get: (s) => s.money, set: (s, v) => ({ ...s, money: v }) },
+  ada_trust: {
+    type: "number",
+    min: 0,
+    max: 100,
+    get: (s) => s.people.ada.trust,
+    set: (s, v) => ({ ...s, people: { ...s.people, ada: { ...s.people.ada, trust: v } } }),
+  },
+  week: { type: "number", get: (s) => calendar.week(s.time.now.day) }, // read-only
+});
+
+const unbind = bindVariables(story, variables); // two-way, for stories the runner doesn't own
+```
+
+`projectVariables` takes any `{ get, set, subscribe }` state source, such as a small external store. Writes to a projection without `set` throw. `bindVariables` declares nothing: declare the variables in the script (`VAR money = 0`) or with `declareInkGlobals` from `@threeframe/ink`, then bind. It pushes the store's values into the story, writes the story's assignments back (clamped, and written back into Ink when clamping changed them), and follows the store's changes. Ink reports assignments at the end of each `Continue`, so a line printed in the same step as an assignment shows the value before clamping.
+
+## Calendar
+
+`Calendar` is a pure model of days, named time slots, weeks and dated entries; all of its state is a plain, serializable `CalendarState` you keep wherever your game state lives.
+
+```ts
+import { Calendar } from "@threeframe/game";
+
+const calendar = new Calendar({ slots: ["morning", "afternoon", "evening", "night"] }); // weekdays: Mon–Sun
+let time = calendar.create(); // { now: { day: 0, slot: 0 }, entries: [] }
+
+time = calendar.schedule(time, { id: "dinner", day: 2, slot: 2, data: { with: "ada" } });
+const { state, passed } = calendar.advance(time, 3); // passed: entries reached on the way
+calendar.at(state, state.now); // entries in this slot, plus the day's whole-day entries
+calendar.nextFree(state, { from: { day: 1, slot: 1 }, slot: 1 }); // the next day with that slot free
+```
+
+Days count from 0; `week`, `weekday`, `dayOfWeek`, `weekStart` and `dayOf(week, weekday)` convert between days and weeks. `add`, `compare`, `ordinal` and `normalize` do time arithmetic, `advanceTo` and `nextDay` move time, and `cancel`, `prune`, `get`, `on` and `upcoming` manage entries. An entry without a `slot` lasts the whole day.

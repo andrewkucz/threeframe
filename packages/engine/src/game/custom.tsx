@@ -4,6 +4,7 @@ import {
   textAsset,
   textureAsset,
   type AssetStore,
+  type FileSource,
 } from "@threeframe/core";
 import {
   formatDirective,
@@ -13,10 +14,9 @@ import {
   type CustomSceneType,
   type DirectiveValue,
   type ExternalFunction,
-  type GameManifest,
-  type GamePackage,
-  type GameSession,
+  type SceneRunner,
   type StageCharacter,
+  type StageWorld,
   type StateValue,
 } from "@threeframe/game";
 import {
@@ -71,13 +71,16 @@ export interface CharacterControls {
 
 /**
  * What a custom scene component works with: game state, conversations from the scene's script,
- * directives, characters and package assets. Methods are no-ops once the scene has ended.
+ * directives, characters and the world's files. Methods are no-ops once the scene has ended.
  */
 export interface SceneContext {
   handle: CustomSceneHandle;
-  session: GameSession;
-  pkg: GamePackage;
-  manifest: GameManifest;
+  /** The runner playing the scene (a `GameSession`'s `runner` for packages). */
+  runner: SceneRunner;
+  /** The characters, backdrops and stage settings (a package's manifest). */
+  world: StageWorld;
+  /** Where the world's files are (a package's files). */
+  source?: FileSource;
   /** Design size of the stage; the camera's origin is its center. */
   width: number;
   height: number;
@@ -113,7 +116,7 @@ export interface SceneContext {
   useExternal(name: string, fn: ExternalFunction): void;
   /** Controls for a character, re-rendering when its stage state changes. */
   useCharacter(id: string): CharacterControls;
-  /** Asset descriptors for package files, for `useAsset`. */
+  /** Asset descriptors for the world's files, for `useAsset`. */
   asset: {
     texture(path: string): ReturnType<typeof textureAsset>;
     json<T = unknown>(path: string): ReturnType<typeof jsonAsset<T>>;
@@ -148,9 +151,9 @@ export function defineCustomScene<P = Record<string, unknown>>(
 }
 
 /** The registered definition for a custom scene, if any. */
-export function customSceneDefinition(session: GameSession, handle: CustomSceneHandle) {
+export function customSceneDefinition(runner: SceneRunner, handle: CustomSceneHandle) {
   return handle.type
-    ? (session.customScenes.get(handle.type.id) as CustomSceneDefinition | undefined)
+    ? (runner.customScenes.get(handle.type.id) as CustomSceneDefinition | undefined)
     : undefined;
 }
 
@@ -193,7 +196,8 @@ function useHandleState<T>(
 
 /** Builds the context a custom scene's views receive. */
 export function useSceneContext(
-  session: GameSession,
+  runner: SceneRunner,
+  source: FileSource | undefined,
   custom: CustomSceneSnapshot,
   paused: boolean,
   actors: StageActors | undefined,
@@ -201,7 +205,9 @@ export function useSceneContext(
   const { handle } = custom;
   const talking = !!custom.talk;
   return useMemo<SceneContext>(() => {
-    const { width, height } = stageSize(session.manifest);
+    const { width, height } = stageSize(runner.world);
+    const subscribeVariables = (listener: () => void) =>
+      runner.variables.subscribe(() => listener());
     const run = (
       text: string,
       args?: readonly DirectiveValue[],
@@ -210,9 +216,9 @@ export function useSceneContext(
       handle.directive(args ? formatDirective(text, args, options) : text);
     const context: SceneContext = {
       handle,
-      session,
-      pkg: session.pkg,
-      manifest: session.manifest,
+      runner,
+      world: runner.world,
+      source,
       width,
       height,
       paused,
@@ -226,8 +232,8 @@ export function useSceneContext(
       getVariable: (name) => handle.getVariable(name),
       setVariable: (name, value) => handle.setVariable(name, value),
       useVariable<T extends StateValue = StateValue>(name: string): [T, Setter<T>] {
-        const read = () => session.getSnapshot().variables[name] as T;
-        const value = useSyncExternalStore(session.subscribe, read, read);
+        const read = () => runner.variables.get(name) as T;
+        const value = useSyncExternalStore(subscribeVariables, read, read);
         const set = useCallback<Setter<T>>(
           (next) => handle.setVariable(name, resolve(next, read())),
           [name],
@@ -245,8 +251,8 @@ export function useSceneContext(
         );
       },
       useCharacter(id) {
-        const read = () => session.getSnapshot().stage.characters[id];
-        const state = useSyncExternalStore(session.subscribe, read, read);
+        const read = () => runner.getSnapshot().stage.characters[id];
+        const state = useSyncExternalStore(runner.subscribe, read, read);
         return useMemo<CharacterControls>(
           () => ({
             id,
@@ -270,26 +276,27 @@ export function useSceneContext(
         );
       },
       asset: {
-        texture: (path) => textureAsset(path, session.pkg.source),
-        json: (path) => jsonAsset(path, session.pkg.source),
-        text: (path) => textAsset(path, session.pkg.source),
+        texture: (path) => textureAsset(path, source),
+        json: (path) => jsonAsset(path, source),
+        text: (path) => textAsset(path, source),
       },
     };
     return context;
-  }, [session, handle, paused, talking, actors]);
+  }, [runner, source, handle, paused, talking, actors]);
 }
 
-export type SceneCharacterProps = Omit<CharacterSpriteProps, "pkg" | "paused">;
+export type SceneCharacterProps = Omit<CharacterSpriteProps, "world" | "source" | "paused">;
 
 /**
- * A manifest character drawn by a custom scene, at a position it controls (design units, `y` is the
+ * A world character drawn by a custom scene, at a position it controls (design units, `y` is the
  * baseline). Independent of the stage's copy of the same character.
  */
 export function SceneCharacter(props: SceneCharacterProps) {
   const scene = useCustomScene();
   return (
     <CharacterSprite
-      pkg={scene.pkg}
+      world={scene.world}
+      source={scene.source}
       paused={scene.paused}
       onWarning={(message) => console.warn(`[scene] ${message}`)}
       {...props}
@@ -315,7 +322,9 @@ class SceneErrorBoundary extends Component<
 }
 
 interface HostProps {
-  session: GameSession;
+  runner: SceneRunner;
+  /** Where the world's files are. */
+  source?: FileSource;
   custom: CustomSceneSnapshot;
   paused: boolean;
   actors?: StageActors;
@@ -323,9 +332,9 @@ interface HostProps {
 }
 
 /** Renders the custom scene's `Component`. Place inside the stage (as `StageView` children). */
-export function CustomSceneView({ session, custom, paused, actors, onError }: HostProps) {
-  const scene = useSceneContext(session, custom, paused, actors);
-  const View = customSceneDefinition(session, custom.handle)?.Component;
+export function CustomSceneView({ runner, source, custom, paused, actors, onError }: HostProps) {
+  const scene = useSceneContext(runner, source, custom, paused, actors);
+  const View = customSceneDefinition(runner, custom.handle)?.Component;
   if (!View) return null;
   return (
     <SceneReactContext.Provider value={scene}>
@@ -338,15 +347,16 @@ export function CustomSceneView({ session, custom, paused, actors, onError }: Ho
 
 /** Renders the custom scene's DOM `Overlay` over the canvas. */
 export function CustomSceneOverlay({
-  session,
+  runner,
+  source,
   custom,
   paused,
   actors,
   onError,
   store,
 }: HostProps & { store: AssetStore }) {
-  const scene = useSceneContext(session, custom, paused, actors);
-  const definition = customSceneDefinition(session, custom.handle);
+  const scene = useSceneContext(runner, source, custom, paused, actors);
+  const definition = customSceneDefinition(runner, custom.handle);
   const View = definition?.Overlay;
   return (
     <div className="tf-game-scene-layer">
@@ -368,9 +378,9 @@ export function CustomSceneOverlay({
 /** Stands in for an unregistered component, so the rest of the game stays playable. */
 function MissingCustomScene({ custom }: { custom: CustomSceneSnapshot }) {
   const { handle } = custom;
-  const outcomes = [
-    ...new Set([...(handle.type?.outcomes ?? []), ...Object.keys(handle.scene.outcomes ?? {})]),
-  ];
+  // Package scenes wire their outcomes in the manifest.
+  const wired = (handle.scene as { outcomes?: Readonly<Record<string, unknown>> }).outcomes;
+  const outcomes = [...new Set([...(handle.type?.outcomes ?? []), ...Object.keys(wired ?? {})])];
   return (
     <div className="tf-game-scene-missing" role="alert">
       <p className="tf-game-eyebrow">Custom scene</p>

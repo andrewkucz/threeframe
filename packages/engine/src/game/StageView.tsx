@@ -1,13 +1,13 @@
 import { useFrame } from "@react-three/fiber";
-import { layoutBackdrop, useAsset, useDisposable } from "@threeframe/core";
+import { layoutBackdrop, useAsset, useDisposable, type FileSource } from "@threeframe/core";
 import {
   spriteView,
   stageCharacter,
   stageSize,
-  type GamePackage,
   type StageCharacter,
   type StageEffect,
   type StageState,
+  type StageWorld,
 } from "@threeframe/game";
 import {
   SpineSprite,
@@ -15,6 +15,7 @@ import {
   useSpineData,
   type SpineAsset,
   type SpineSpriteHandle,
+  type SpineTrack,
 } from "@threeframe/spine";
 import {
   Suspense,
@@ -36,7 +37,7 @@ import {
   type MeshBasicMaterial,
   type ShaderMaterial,
 } from "three";
-import { gameAssets } from "./assets";
+import { stageAssets } from "./assets";
 import { Weather } from "./weather";
 import { Tween, clock } from "./tween";
 
@@ -83,7 +84,10 @@ export interface StageEffectProps {
 }
 
 export interface StageViewProps {
-  pkg: GamePackage;
+  /** The characters, backdrops and stage settings to draw (a manifest is one). */
+  world: StageWorld;
+  /** Where the world's files are; plain URLs by default. */
+  source?: FileSource;
   stage: StageState;
   paused?: boolean;
   /**
@@ -101,7 +105,8 @@ export interface StageViewProps {
 
 /** Renders a `StageState`, animating every change toward it. Place inside a `SceneCanvas`. */
 export function StageView({
-  pkg,
+  world,
+  source,
   stage,
   paused = false,
   onWarning,
@@ -109,8 +114,7 @@ export function StageView({
   children,
   actors,
 }: StageViewProps) {
-  const { manifest } = pkg;
-  const { width, height } = stageSize(manifest);
+  const { width, height } = stageSize(world);
   const camera = useRef<Group>(null);
   const zoom = useRef(new Tween(stage.camera.zoom));
   const panX = useRef(new Tween(stage.camera.x));
@@ -182,13 +186,20 @@ export function StageView({
   const characters = Object.values(stage.characters);
   return (
     <>
-      <color attach="background" args={[manifest.stage?.background ?? "#101014"]} />
+      <color attach="background" args={[world.stage?.background ?? "#101014"]} />
       <group ref={camera}>
-        <Backdrops pkg={pkg} backdrop={stage.backdrop} width={width} height={height} />
+        <Backdrops
+          world={world}
+          source={source}
+          backdrop={stage.backdrop}
+          width={width}
+          height={height}
+        />
         {characters.map((character) => (
           <Suspense key={character.id} fallback={null}>
             <StageActor
-              pkg={pkg}
+              world={world}
+              source={source}
               character={character}
               paused={paused}
               width={width}
@@ -231,7 +242,8 @@ export function StageView({
 // Characters ---------------------------------------------------------------------------------------
 
 function StageActor({
-  pkg,
+  world,
+  source,
   character,
   paused,
   width,
@@ -239,7 +251,8 @@ function StageActor({
   warn,
   actors,
 }: {
-  pkg: GamePackage;
+  world: StageWorld;
+  source?: FileSource;
   character: StageCharacter;
   paused: boolean;
   width: number;
@@ -247,12 +260,12 @@ function StageActor({
   warn: (message: string) => void;
   actors?: StageActors;
 }) {
-  const asset = gameAssets(pkg).sprite(character.id, character.view);
+  const asset = stageAssets(world, source).sprite(character.id, character.view);
   if (!asset) return null;
   return (
     <SpriteActor
       asset={asset}
-      pkg={pkg}
+      world={world}
       character={character}
       paused={paused}
       width={width}
@@ -264,8 +277,11 @@ function StageActor({
 }
 
 export interface CharacterSpriteProps extends Partial<Omit<StageCharacter, "id" | "motion">> {
-  pkg: GamePackage;
-  /** A manifest character with a sprite. */
+  /** The world the character belongs to (a manifest is one). */
+  world: StageWorld;
+  /** Where the world's files are; plain URLs by default. */
+  source?: FileSource;
+  /** A world character with a sprite. */
   id: string;
   paused?: boolean;
   onWarning?: (message: string) => void;
@@ -274,25 +290,26 @@ export interface CharacterSpriteProps extends Partial<Omit<StageCharacter, "id" 
 }
 
 /**
- * A manifest character drawn outside the stage state, e.g. by a custom scene: the same sprite,
+ * A world character drawn outside the stage state, e.g. by a custom scene: the same sprite,
  * skins, outfits and animation handling as on stage, at a position you control. `x` and `y` are
  * design units; `y` is the baseline and defaults to the character's.
  */
 export function CharacterSprite({
-  pkg,
+  world,
+  source,
   id,
   paused = false,
   onWarning,
   onReady,
   ...overrides
 }: CharacterSpriteProps) {
-  const { width, height } = stageSize(pkg.manifest);
+  const { width, height } = stageSize(world);
   const key = JSON.stringify(overrides);
   const character = useMemo(
-    () => stageCharacter(pkg.manifest, id, JSON.parse(key) as Partial<StageCharacter>),
-    [pkg, id, key],
+    () => stageCharacter(world, id, JSON.parse(key) as Partial<StageCharacter>),
+    [world, id, key],
   );
-  const asset = gameAssets(pkg).sprite(id, character.view);
+  const asset = stageAssets(world, source).sprite(id, character.view);
   const latest = useRef(onReady);
   latest.current = onReady;
   const relay = useMemo(() => {
@@ -311,7 +328,7 @@ export function CharacterSprite({
     <Suspense fallback={null}>
       <SpriteActor
         asset={asset}
-        pkg={pkg}
+        world={world}
         character={character}
         paused={paused}
         width={width}
@@ -325,7 +342,7 @@ export function CharacterSprite({
 
 function SpriteActor({
   asset,
-  pkg,
+  world,
   character,
   paused,
   width,
@@ -334,7 +351,7 @@ function SpriteActor({
   actors,
 }: {
   asset: SpineAsset;
-  pkg: GamePackage;
+  world: StageWorld;
   character: StageCharacter;
   paused: boolean;
   width: number;
@@ -343,10 +360,10 @@ function SpriteActor({
   actors?: StageActors;
 }) {
   const data = useSpineData(asset);
-  const definition = pkg.manifest.characters?.[character.id];
+  const definition = world.characters?.[character.id];
   // A view can be another one mirrored (e.g. a left-facing profile drawn facing right).
   const viewFlip = definition?.sprite ? spriteView(definition.sprite, character.view).flip : false;
-  const floor = pkg.manifest.stage?.floor ?? -height / 2;
+  const floor = world.stage?.floor ?? -height / 2;
   // Without an explicit scale, a sprite stands 85% of the stage tall.
   const scale = character.scale ?? definition?.scale ?? (height * 0.85) / (data.height || height);
   const baseY = character.y ?? definition?.y ?? floor;
@@ -397,12 +414,15 @@ function SpriteActor({
   const base = animation(character.animation);
   const next = animation(character.next);
   const overlayKey = character.overlays.join("\n");
+  const expression = animation(character.expression);
   const tracks = useMemo(
-    () =>
-      (overlayKey ? overlayKey.split("\n") : [])
+    () => [
+      ...(overlayKey ? overlayKey.split("\n") : [])
         .filter((name) => !!data.findAnimation(name))
-        .map((name) => ({ animation: name })),
-    [data, overlayKey],
+        .map((name): SpineTrack => ({ animation: name })),
+      ...(expression ? [{ animation: expression, loop: false }] : []),
+    ],
+    [data, overlayKey, expression],
   );
 
   const group = useRef<Group>(null);
@@ -527,12 +547,14 @@ interface BackdropLayerState {
 }
 
 function Backdrops({
-  pkg,
+  world,
+  source,
   backdrop,
   width,
   height,
 }: {
-  pkg: GamePackage;
+  world: StageWorld;
+  source?: FileSource;
   backdrop: StageState["backdrop"];
   width: number;
   height: number;
@@ -555,7 +577,8 @@ function Backdrops({
       {layers.map((layer, index) => (
         <Suspense key={layer.key} fallback={null}>
           <BackdropLayer
-            pkg={pkg}
+            world={world}
+            source={source}
             layer={layer}
             z={-500 + index}
             width={width}
@@ -574,14 +597,16 @@ function Backdrops({
 }
 
 function BackdropLayer({
-  pkg,
+  world,
+  source,
   layer,
   z,
   width,
   height,
   onShown,
 }: {
-  pkg: GamePackage;
+  world: StageWorld;
+  source?: FileSource;
   layer: BackdropLayerState;
   z: number;
   width: number;
@@ -600,7 +625,7 @@ function BackdropLayer({
       latest.current();
     }
   });
-  const definition = layer.id ? pkg.manifest.backdrops?.[layer.id] : undefined;
+  const definition = layer.id ? world.backdrops?.[layer.id] : undefined;
   const fill = { width: width * 1.6, height: height * 1.6 };
   if (!definition)
     return (
@@ -608,7 +633,7 @@ function BackdropLayer({
         <planeGeometry args={[fill.width, fill.height]} />
         <meshBasicMaterial
           ref={material}
-          color={pkg.manifest.stage?.background ?? "#101014"}
+          color={world.stage?.background ?? "#101014"}
           transparent
           depthWrite={false}
           toneMapped={false}
@@ -618,7 +643,8 @@ function BackdropLayer({
   if (definition.type === "image")
     return (
       <ImageBackdrop
-        pkg={pkg}
+        world={world}
+        source={source}
         id={layer.id!}
         fit={definition.fit}
         tint={definition.tint}
@@ -645,7 +671,8 @@ function BackdropLayer({
 }
 
 function ImageBackdrop({
-  pkg,
+  world,
+  source,
   id,
   fit = "cover",
   tint = "#ffffff",
@@ -654,7 +681,8 @@ function ImageBackdrop({
   width,
   height,
 }: {
-  pkg: GamePackage;
+  world: StageWorld;
+  source?: FileSource;
   id: string;
   fit?: "cover" | "contain" | "stretch" | "none";
   tint?: string;
@@ -663,7 +691,7 @@ function ImageBackdrop({
   width: number;
   height: number;
 }) {
-  const texture = useAsset(gameAssets(pkg).backdrop(id)!);
+  const texture = useAsset(stageAssets(world, source).backdrop(id)!);
   const image = texture.image as { width: number; height: number };
   // A little overscan hides the edges during camera shake.
   const layout = layoutBackdrop(image, { width, height, fit, scale: fit === "cover" ? 1.04 : 1 });

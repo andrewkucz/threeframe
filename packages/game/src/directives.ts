@@ -1,4 +1,10 @@
-import { outfitLook, spriteView, type GameManifest, type StateValue } from "./manifest";
+import {
+  outfitLook,
+  spriteView,
+  type GameManifest,
+  type StageWorld,
+  type StateValue,
+} from "./manifest";
 import {
   removeSkins,
   resolvePosition,
@@ -125,7 +131,8 @@ export function directiveReader(directive: Directive) {
 }
 
 export interface DirectiveContext {
-  readonly manifest: GameManifest;
+  /** The characters, backdrops and stage settings the scene plays with. */
+  readonly world: StageWorld;
   readonly stage: StageState;
   updateStage(update: (stage: StageState) => StageState): void;
   /** Queues a one-shot effect (shake, flash, sound…) for renderers. */
@@ -216,7 +223,7 @@ const finish = (context: DirectiveContext, directive: Directive, seconds: number
 function requireCharacter(context: DirectiveContext, directive: Directive, index = 0) {
   const id = directiveReader(directive).arg(index);
   if (!id) throw new Error(`Missing character: ${directive.source}`);
-  if (!context.manifest.characters?.[id]) throw new Error(`Unknown character: ${id}`);
+  if (!context.world.characters?.[id]) throw new Error(`Unknown character: ${id}`);
   return id;
 }
 function updateCharacter(
@@ -227,7 +234,7 @@ function updateCharacter(
   context.updateStage((stage) => {
     const current =
       stage.characters[id] ??
-      stageCharacter(context.manifest, id, {
+      stageCharacter(context.world, id, {
         visible: false,
         z: Object.keys(stage.characters).length,
       });
@@ -270,7 +277,7 @@ export const builtinDirectives: readonly DirectiveDefinition[] = [
       const read = directiveReader(directive);
       const id = read.arg(0);
       if (!id) throw new Error(`Missing backdrop: ${directive.source}`);
-      if (id !== "none" && !context.manifest.backdrops?.[id])
+      if (id !== "none" && !context.world.backdrops?.[id])
         throw new Error(`Unknown backdrop: ${id}`);
       const duration = read.number("duration", 0.8);
       context.updateStage((stage) => ({
@@ -300,13 +307,13 @@ export const builtinDirectives: readonly DirectiveDefinition[] = [
       const duration = read.number("fade", read.number("duration", 0.4));
       const at = read.option("at") ?? read.arg(1);
       const outfit = read.string("outfit");
-      const named = outfit ? context.manifest.characters?.[id]?.outfits?.[outfit] : undefined;
+      const named = outfit ? context.world.characters?.[id]?.outfits?.[outfit] : undefined;
       if (outfit && !named) throw new Error(`Unknown outfit for ${id}: ${outfit}`);
       const look = named && outfitLook(named);
       updateCharacter(context, id, (current) => ({
         visible: true,
         ...(at !== undefined && at !== "wait" && at !== "flip"
-          ? { x: resolvePosition(context.manifest, at as string | number) }
+          ? { x: resolvePosition(context.world, at as string | number) }
           : {}),
         ...(read.option("y") !== undefined && { y: read.number("y", 0) }),
         ...(read.option("scale") !== undefined && { scale: read.number("scale", 1) }),
@@ -359,7 +366,7 @@ export const builtinDirectives: readonly DirectiveDefinition[] = [
       if (at === undefined) throw new Error(`Missing position: ${directive.source}`);
       const duration = read.number("duration", 0.6);
       updateCharacter(context, id, () => ({
-        x: resolvePosition(context.manifest, at as string | number),
+        x: resolvePosition(context.world, at as string | number),
         ...(read.option("y") !== undefined && { y: read.number("y", 0) }),
         motion: { duration, ease: ease(read.string("ease"), "inOut") },
       }));
@@ -395,7 +402,7 @@ export const builtinDirectives: readonly DirectiveDefinition[] = [
           ? undefined
           : (read.string("then") ??
             read.string("next") ??
-            context.manifest.characters?.[id]?.animation ??
+            context.world.characters?.[id]?.animation ??
             (current.loop ? current.animation : current.next)),
       }));
     },
@@ -417,6 +424,25 @@ export const builtinDirectives: readonly DirectiveDefinition[] = [
       }));
     },
     check: (directive, manifest) => checkCharacter(directive, manifest),
+  },
+  {
+    name: "expression",
+    aliases: ["expr"],
+    category: "character",
+    usage: "expression <character> <animation|none>",
+    description:
+      "Plays an animation once above the base and overlays and holds its last frame, e.g. a smile, until the next expression.",
+    run(directive, context) {
+      const read = directiveReader(directive);
+      const id = requireCharacter(context, directive);
+      const name = read.arg(1);
+      if (!name) throw new Error(`Missing expression: ${directive.source}`);
+      updateCharacter(context, id, () => ({ expression: name === "none" ? undefined : name }));
+    },
+    check: (directive, manifest) => [
+      ...checkCharacter(directive, manifest),
+      ...(directive.args[1] === undefined ? ["Missing expression name."] : []),
+    ],
   },
   {
     name: "wear",
@@ -455,7 +481,7 @@ export const builtinDirectives: readonly DirectiveDefinition[] = [
       const id = requireCharacter(context, directive);
       const names = directiveReader(directive).rest(1);
       const named =
-        names.length === 1 ? context.manifest.characters?.[id]?.outfits?.[names[0]] : undefined;
+        names.length === 1 ? context.world.characters?.[id]?.outfits?.[names[0]] : undefined;
       const look = named && outfitLook(named);
       updateCharacter(context, id, (current) =>
         look
@@ -495,7 +521,7 @@ export const builtinDirectives: readonly DirectiveDefinition[] = [
       "Recolors parts of a character by the sprite's color groups, e.g. `color ada hair=blonde eyes=3a7`.",
     run(directive, context) {
       const id = requireCharacter(context, directive);
-      const groups = context.manifest.characters?.[id]?.sprite?.colorGroups;
+      const groups = context.world.characters?.[id]?.sprite?.colorGroups;
       updateCharacter(context, id, (current) => {
         const colors = { ...current.colors };
         for (const [name, value] of Object.entries(directive.options)) {
@@ -568,13 +594,13 @@ export const builtinDirectives: readonly DirectiveDefinition[] = [
     run(directive, context) {
       const read = directiveReader(directive);
       const id = requireCharacter(context, directive);
-      const views = context.manifest.characters?.[id]?.sprite?.views ?? [];
+      const views = context.world.characters?.[id]?.sprite?.views ?? [];
       if (!views.length) return;
       const steps = Math.round(read.number("steps", 1)) * (read.arg(1) === "left" ? -1 : 1);
       updateCharacter(context, id, (current) => {
         const at = views.findIndex(
           (view) =>
-            view.name === spriteView(context.manifest.characters![id].sprite!, current.view).name,
+            view.name === spriteView(context.world.characters![id].sprite!, current.view).name,
         );
         const next = (((Math.max(at, 0) + steps) % views.length) + views.length) % views.length;
         return { view: views[next].name };
@@ -616,7 +642,7 @@ export const builtinDirectives: readonly DirectiveDefinition[] = [
       const read = directiveReader(directive);
       const duration = read.number("duration", 1);
       const focus = read.string("focus");
-      if (focus && !context.manifest.characters?.[focus])
+      if (focus && !context.world.characters?.[focus])
         throw new Error(`Unknown character: ${focus}`);
       context.updateStage((stage) => {
         if (read.arg(0) === "reset")

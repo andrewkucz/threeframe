@@ -1,4 +1,4 @@
-import type { GameManifest, SceneManifest, StagePosition } from "./manifest";
+import type { StagePosition, StageScene, StageWorld } from "./manifest";
 
 export type Ease = "linear" | "in" | "out" | "inOut";
 /** Side of the screen a character enters from or exits to. */
@@ -28,6 +28,11 @@ export interface StageCharacter {
   next?: string;
   /** Overlay animations on tracks 1, 2, …, e.g. a blink. */
   overlays: readonly string[];
+  /**
+   * A facial expression (or any one-shot animation) above the overlays. It plays once and holds
+   * its last frame until it changes, without interrupting the base animation.
+   */
+  expression?: string;
   skin: readonly string[];
   attachments: Readonly<Record<string, string | null>>;
   /** Colors by color group or slot name. */
@@ -79,7 +84,7 @@ export interface StageState {
 export const DEFAULT_WIDTH = 1280;
 export const DEFAULT_HEIGHT = 720;
 
-export function stageSize(manifest: GameManifest) {
+export function stageSize(manifest: StageWorld) {
   return {
     width: manifest.stage?.width ?? DEFAULT_WIDTH,
     height: manifest.stage?.height ?? DEFAULT_HEIGHT,
@@ -87,7 +92,7 @@ export function stageSize(manifest: GameManifest) {
 }
 
 /** Named X marks for a manifest: defaults scaled to the design width, then the manifest's own. */
-export function stagePositions(manifest: GameManifest): Record<string, number> {
+export function stagePositions(manifest: StageWorld): Record<string, number> {
   const { width } = stageSize(manifest);
   return {
     farLeft: -width * 0.38,
@@ -100,7 +105,7 @@ export function stagePositions(manifest: GameManifest): Record<string, number> {
 }
 
 /** Resolves a position name or number to an X coordinate. Throws on unknown names. */
-export function resolvePosition(manifest: GameManifest, at: StagePosition | undefined): number {
+export function resolvePosition(manifest: StageWorld, at: StagePosition | undefined): number {
   if (at === undefined || at === "") return 0;
   if (typeof at === "number") return at;
   const numeric = Number(at);
@@ -127,7 +132,7 @@ export function emptyStage(): StageState {
 
 /** A character's resting state from its manifest definition. */
 export function stageCharacter(
-  manifest: GameManifest,
+  manifest: StageWorld,
   id: string,
   overrides: Partial<StageCharacter> = {},
 ): StageCharacter {
@@ -143,7 +148,7 @@ export function stageCharacter(
     tint: "#ffffff",
     animation: definition.animation,
     loop: true,
-    overlays: [],
+    overlays: definition.overlays ?? [],
     skin: definition.skin ?? [],
     attachments: definition.attachments ?? {},
     colors: definition.colors ?? {},
@@ -158,8 +163,8 @@ export function stageCharacter(
  * looks of characters that carry over from the previous scene.
  */
 export function sceneStage(
-  manifest: GameManifest,
-  scene: SceneManifest,
+  manifest: StageWorld,
+  scene: StageScene,
   previous: StageState = emptyStage(),
 ): StageState {
   const characters: Record<string, StageCharacter> = {};
