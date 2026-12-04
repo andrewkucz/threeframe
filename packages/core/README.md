@@ -66,6 +66,31 @@ Font assets are registered with `document.fonts` before preloading finishes. Dia
 
 `projectToCanvas(point, camera, size)` maps a world-space point to CSS pixels from the canvas's top-left corner, with `visible` false outside the canvas or the camera's depth range. Inside a `Canvas`, `useCanvasProjection(points, onFrame)` projects named points (read fresh every frame, so animated objects work) and calls `onFrame` after each frame, for DOM overlays that follow scene content. `objectPointToWorld(object, x, y)` turns a point in an object's local space into world space.
 
+## Stage-locked overlays
+
+DOM over the canvas (dialogue, menus, a HUD, a phone) usually wants the stage's design units, not CSS pixels. `StageFrame` is a box (filling its parent by default) that a `SceneCanvas` and any number of `StageLayer`s share. It measures itself and fits the design area exactly the way `Camera2D` does, and each `StageLayer` is a `width` × `height` design-pixel box scaled and placed over that area, so its children are laid out in design pixels:
+
+```tsx
+<div style={{ width: "100vw", height: "100vh" }}>
+  <StageFrame width={1280} height={720} fit="contain">
+    <SceneCanvas width={1280} height={720}>
+      {/* … */}
+    </SceneCanvas>
+    <StageLayer>
+      <button style={{ position: "absolute", right: 24, bottom: 24, pointerEvents: "auto" }}>
+        Menu
+      </button>
+    </StageLayer>
+  </StageFrame>
+</div>
+```
+
+- Layers have `pointer-events: none` so clicks reach the canvas; give interactive children `pointer-events: auto`. The scale is available to CSS as `--tf-stage-scale` (for example, to keep a hairline border at one device pixel). Layers render nothing until the frame is measured, and later layers draw above earlier ones.
+- With `contain`, content placed outside the design box shows in the letterbox margins; with `cover`, the frame crops (it clips overflow by default).
+- `useStageFrame()` returns the fit (`scale`, `left`, `top`, `width`, `height`, `viewport`, `design`, `ready`) and converters: `toDesign(clientX, clientY)` for pointer events, `canvasToDesign(point)` for canvas points such as `projectToCanvas` results and bone anchors, and `designToCanvas(point)`.
+- The same math as pure functions: `fitStage(viewport, design, fit)`, `canvasToDesign`, `designToCanvas`, `clientToDesign(clientX, clientY, rect, fit)`, and `worldToDesign`/`designToWorld` between an unpanned, unzoomed scene's world units (origin at the center, y up) and design units (origin at the top-left, y down).
+- The canvas's camera zoom and pan, shake and post effects don't move layers. Text in a scaled layer is re-rasterized at its final size in current browsers, so it stays sharp; avoid `will-change: transform` on a layer, which can freeze it at design resolution.
+
 ## Hit zones
 
 `ZoneShape` is a circle (`{ kind: "circle", x, y, r }`) or a capsule (`{ kind: "capsule", ax, ay, bx, by, r }`), in any one 2D space. `hitTestZones(zones, point, { snap, accept, priority })` returns the zone under a point, or the nearest one within `snap` as a magnet, with its signed `distance`, `inside`, and `snap`, the nearest point of its core. Zones the point is inside win over zones it's only near; among those, `priority` and then the closest core win, so a small zone over a big one wins near its own center. `zoneDistance`, `zoneCore` and `zoneCenter` are the underlying geometry.

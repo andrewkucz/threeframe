@@ -6,3 +6,4 @@ export * from "./scene";
 export * from "./files";
 export * from "./projection";
 export * from "./hitzones";
+export * from "./frame";
