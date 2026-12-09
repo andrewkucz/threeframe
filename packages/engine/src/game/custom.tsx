@@ -29,6 +29,7 @@ import {
   useRef,
   useSyncExternalStore,
   type ComponentType,
+  type CSSProperties,
   type ErrorInfo,
   type ReactNode,
 } from "react";
@@ -345,6 +346,12 @@ export function CustomSceneView({ runner, source, custom, paused, actors, onErro
   );
 }
 
+/**
+ * Fills the player and stays out of the way: the overlay's own controls opt back in to pointer
+ * events (`GamePlayer`'s stylesheet does it for buttons and form fields).
+ */
+const OVERLAY_LAYER: CSSProperties = { position: "absolute", inset: 0, pointerEvents: "none" };
+
 /** Renders the custom scene's DOM `Overlay` over the canvas. */
 export function CustomSceneOverlay({
   runner,
@@ -359,7 +366,7 @@ export function CustomSceneOverlay({
   const definition = customSceneDefinition(runner, custom.handle);
   const View = definition?.Overlay;
   return (
-    <div className="tf-game-scene-layer">
+    <div className="tf-game-scene-layer" style={OVERLAY_LAYER}>
       {View ? (
         <AssetProvider store={store}>
           <SceneReactContext.Provider value={scene}>

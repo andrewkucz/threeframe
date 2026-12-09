@@ -45,7 +45,7 @@ See the [root quick start](../../README.md#your-first-game) for a working defini
 
 ### Custom scenes
 
-`defineCustomScene` adds what a custom scene draws to its headless type (see `@threeframe/game`'s custom scenes): `Component` renders in the canvas inside the stage camera (above the cast; shake and zoom apply), `Overlay` renders DOM over it. Register definitions with the session; the player renders whichever scene is running.
+`defineCustomScene` adds what a custom scene draws to its headless type (see `@threeframe/game`'s custom scenes): `Component` renders in the canvas inside the stage camera (above the cast; shake and zoom apply), `Overlay` renders DOM over it, in a layer that fills the player and passes pointer events through, so its own controls set `pointer-events: auto` (`GamePlayer`'s stylesheet does that for buttons and form fields). Inside a `StageFrame`, a `StageLayer` lays the overlay out in design pixels. Register definitions with the session; the player renders whichever scene is running.
 
 ```tsx
 const lockpick = defineCustomScene<{ pins: number }>({

@@ -519,7 +519,7 @@ export const gameStyles = /* css */ `
   background: rgba(10,14,20,.7); border: 1px solid var(--tf-game-border); font-size: 13px;
 }
 .tf-game .tf-game-menu-button { position: absolute; top: 10px; right: 10px; z-index: 5; padding: 4px 11px; font-size: 18px; background: rgba(10,14,20,.6); }
-.tf-game-scene-layer { position: absolute; inset: 0; z-index: 4; pointer-events: none; }
+.tf-game-scene-layer { z-index: 4; }
 .tf-game-scene-layer :is(button, a, input, select, textarea, [data-interactive]) { pointer-events: auto; }
 .tf-game-scene-missing {
   position: absolute; left: 50%; top: 42%; transform: translate(-50%, -50%); width: min(420px, 86%);
