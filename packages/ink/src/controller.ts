@@ -26,6 +26,12 @@ export type HistoryEntry =
       speaker: string | null;
     }
   | { type: "choice"; id: number; index: number; text: string; tags: readonly string[] };
+/** A line on its way with `pace`: held back for a moment before it shows, as if being typed. */
+export interface PendingLine {
+  text: string;
+  tags: readonly string[];
+  speaker: string | null;
+}
 export interface NarrativeSnapshot {
   revision: number;
   lineId: number;
@@ -40,6 +46,11 @@ export interface NarrativeSnapshot {
    * (`history` option); otherwise always empty. A new array whenever an entry is added.
    */
   history: readonly HistoryEntry[];
+  /**
+   * With `pace`, the next line while it's held back: it isn't in `text` or `history` until its
+   * delay is over, so a view can show who's typing. Null otherwise.
+   */
+  pending: PendingLine | null;
 }
 /**
  * A command line: Ink output starting with the command prefix (`>>>` by default), such as
@@ -74,6 +85,12 @@ export interface InkControllerOptions {
   flow?: string;
   /** Keep a transcript of lines and choices in `snapshot.history`, optionally capped. */
   history?: boolean | { limit?: number };
+  /**
+   * Plays the story on its own, as if typed, for chat threads and the like: each line is held back
+   * for `pace(line)` milliseconds (`snapshot.pending`) before it shows, and once it shows the story
+   * goes on to the next, until choices or the end. `advance()` shows a held line at once.
+   */
+  pace?: (line: PendingLine) => number;
 }
 export type NarrativeEvent =
   | { type: "line"; snapshot: NarrativeSnapshot }
@@ -99,6 +116,8 @@ export interface NarrativeSave {
   display: NarrativeDisplay;
   /** The transcript, when the controller keeps one. */
   history?: readonly HistoryEntry[];
+  /** A line held back by `pace` when the save was made; it shows after its delay again. */
+  pending?: PendingLine;
 }
 
 /** inkjs's own name for the default flow; reserved. */
@@ -117,15 +136,25 @@ const isStory = (value: unknown): value is Story =>
 /** The flow that is inside an inkjs call on each story, so other flows don't switch under it. */
 const stepping = new WeakMap<Story, string>();
 
-/** Checks a saved display and transcript, throwing if they are malformed. */
-export function validateDisplay(display: unknown, history: unknown) {
+const isTags = (tags: unknown) =>
+  Array.isArray(tags) && tags.every((tag) => typeof tag === "string");
+
+/** Checks a saved display, transcript and held line, returning false if they are malformed. */
+export function validateDisplay(display: unknown, history: unknown, pending?: unknown) {
   const value = display as NarrativeDisplay | undefined;
   if (
     typeof value?.text !== "string" ||
-    !Array.isArray(value.tags) ||
-    !value.tags.every((tag) => typeof tag === "string") ||
+    !isTags(value.tags) ||
     !(value.speaker === null || typeof value.speaker === "string") ||
     !STATUSES.includes(value.status)
+  )
+    return false;
+  const line = pending as PendingLine | undefined;
+  if (
+    pending !== undefined &&
+    (typeof line?.text !== "string" ||
+      !isTags(line.tags) ||
+      !(line.speaker === null || typeof line.speaker === "string"))
   )
     return false;
   if (history === undefined) return true;
@@ -154,6 +183,9 @@ export class InkController {
   private ownsStory: boolean;
   private historyLimit: number | null;
   private historyId = 0;
+  private pace: ((line: PendingLine) => number) | undefined;
+  /** Shows the held line, or with `pace` plays on after a restore. */
+  private timer: ReturnType<typeof setTimeout> | undefined;
   /** Replaceable so hosts can wire commands after construction. */
   onCommand: InkCommandHandler | undefined;
   /** Bumped whenever pending command continuations become stale (restart, restore, jump). */
@@ -167,11 +199,13 @@ export class InkController {
     choices: [],
     status: "idle",
     history: [],
+    pending: null,
   };
 
   constructor(compiled: CompiledStory | Story, options: InkControllerOptions = {}) {
     this.commandPrefix = options.commandPrefix ?? ">>>";
     this.onCommand = options.onCommand;
+    this.pace = options.pace;
     this.flow = options.flow ?? "";
     if (this.flow === INK_DEFAULT_FLOW)
       throw new Error(`"${INK_DEFAULT_FLOW}" is reserved; use "" for the default flow.`);
@@ -265,15 +299,16 @@ export class InkController {
     this.snapshot = { ...this.snapshot, ...value, revision: this.snapshot.revision + 1 };
     this.listeners.forEach((listener) => listener());
   }
-  /** The transcript with an entry appended, or unchanged when the controller keeps none. */
+  /** A transcript with an entry appended, or unchanged when the controller keeps none. */
   private record(
     entry:
       | Omit<Extract<HistoryEntry, { type: "line" }>, "id">
       | Omit<Extract<HistoryEntry, { type: "choice" }>, "id">,
+    history: readonly HistoryEntry[] = this.snapshot.history,
   ): readonly HistoryEntry[] {
     const limit = this.historyLimit;
-    if (limit === null) return this.snapshot.history;
-    const next = [...this.snapshot.history, { ...entry, id: ++this.historyId } as HistoryEntry];
+    if (limit === null) return history;
+    const next = [...history, { ...entry, id: ++this.historyId } as HistoryEntry];
     return next.length > limit ? next.slice(next.length - limit) : next;
   }
 
@@ -282,6 +317,7 @@ export class InkController {
   };
 
   advance = () => {
+    if (this.snapshot.pending) return this.reveal();
     const { status } = this.snapshot;
     if (status === "ended" || status === "waiting" || this.choices().length) return;
     this.continueStory([]);
@@ -330,6 +366,17 @@ export class InkController {
     }
     const speakerTag = tags.findLast((tag) => tag.startsWith("speaker:"));
     const speaker = speakerTag ? speakerTag.slice(8).trim() || null : null;
+    if (text && this.pace) {
+      // Held back until its delay is over; its choices wait with it.
+      this.update({ pending: { text, tags, speaker }, status: "playing", choices: [] });
+      this.schedule();
+      return;
+    }
+    this.display(text, tags, speaker);
+  }
+
+  /** Shows a line, or the choices or the end when there's none. */
+  private display(text: string, tags: string[], speaker: string | null) {
     const choices = this.choices();
     const status = text ? "playing" : choices.length ? "choice" : "ended";
     this.update({
@@ -338,6 +385,7 @@ export class InkController {
       speaker,
       choices,
       status,
+      pending: null,
       lineId: this.snapshot.lineId + 1,
       history: text ? this.record({ type: "line", text, tags, speaker }) : this.snapshot.history,
     });
@@ -346,7 +394,41 @@ export class InkController {
     if (status === "ended") this.emit({ type: "end" });
   }
 
+  /** Shows the held line now, if there is one, without playing on. */
+  private showPending() {
+    const pending = this.snapshot.pending;
+    if (!pending) return false;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.display(pending.text, [...pending.tags], pending.speaker);
+    return true;
+  }
+  /** Shows the held line, then plays on to the next, which is held in turn. */
+  private reveal() {
+    if (!this.showPending()) return;
+    const { status, choices } = this.snapshot;
+    if (status === "playing" && !choices.length) this.continueStory([]);
+  }
+  /**
+   * With `pace`: shows the held line once its delay is over, or plays on from a line that's showing
+   * with more to come (a save from before the line after it was held).
+   */
+  private schedule() {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    const { pending, status, choices } = this.snapshot;
+    if (!this.pace || (!pending && (status !== "playing" || choices.length))) return;
+    const generation = this.generation;
+    const delay = pending ? Math.max(0, this.pace(pending)) : 0;
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      if (generation === this.generation) this.advance();
+    }, delay);
+  }
+
   choose = (index: number) => {
+    // A held line shows before the reply to it.
+    this.reveal();
     const choice = this.choices().find((value) => value.index === index);
     if (!choice) throw new Error(`Choice ${index} is not available.`);
     if (this.snapshot.status === "waiting") return;
@@ -359,8 +441,12 @@ export class InkController {
     this.advance();
   };
 
-  /** Continues from a knot or stitch (`knot` or `knot.stitch`); the transcript is kept. */
+  /**
+   * Continues from a knot or stitch (`knot` or `knot.stitch`); the transcript is kept, and a held
+   * line shows first.
+   */
   jump = (path: string) => {
+    this.showPending();
     this.generation++;
     this.step(() => this.story.ChoosePathString(path));
     this.update({ status: "playing" });
@@ -373,7 +459,7 @@ export class InkController {
    * variables, visit counts and other flows are kept.
    */
   restart = () => {
-    this.generation++;
+    this[invalidate]();
     if (this.ownsStory) {
       this.story.ResetState();
       this.enter();
@@ -388,7 +474,15 @@ export class InkController {
         this.story.state.GoToStart();
       });
     }
-    this.update({ status: "idle", text: "", tags: [], choices: [], speaker: null, history: [] });
+    this.update({
+      status: "idle",
+      text: "",
+      tags: [],
+      choices: [],
+      speaker: null,
+      history: [],
+      pending: null,
+    });
     this.emit({ type: "reset" });
     this.start();
   };
@@ -414,7 +508,11 @@ export class InkController {
   }
   /** Call after mutating the raw runtime if subscribed views need refreshing. */
   refresh = () => {
-    this.update({ choices: this.choices() });
+    this.update({ choices: this.snapshot.pending ? [] : this.choices() });
+  };
+  /** Cancels what the controller has scheduled: a held line's delay, and command continuations. */
+  dispose = () => {
+    this[invalidate]();
   };
 
   /**
@@ -436,6 +534,7 @@ export class InkController {
         status: this.snapshot.status,
       },
       ...(this.historyLimit !== null && { history: this.snapshot.history }),
+      ...(this.snapshot.pending && { pending: this.snapshot.pending }),
     };
   };
 
@@ -452,11 +551,11 @@ export class InkController {
       typeof save.storyId !== "string" ||
       (save.storyId !== this.storyId && !migrate) ||
       typeof save.ink !== "string" ||
-      !validateDisplay(save.display, save.history)
+      !validateDisplay(save.display, save.history, save.pending)
     ) {
       throw new Error("This save is invalid or belongs to a different story.");
     }
-    this.generation++;
+    this[invalidate]();
     const previous = this.story.state.ToJson();
     let report = exactRestore();
     try {
@@ -470,34 +569,62 @@ export class InkController {
       throw error;
     }
     const ended = report.ended.includes(this.flow);
-    this[restoreDisplay](ended ? { ...save.display, status: "ended" } : save.display, save.history);
+    this[restoreDisplay](
+      ended ? { ...save.display, status: "ended" } : save.display,
+      save.history,
+      save.pending,
+    );
     return report;
   };
 
-  /** @internal Stops pending command continuations, e.g. before the story's state is replaced. */
+  /**
+   * @internal Stops pending command continuations and a held line's delay, e.g. before the story's
+   * state is replaced.
+   */
   [invalidate]() {
     this.generation++;
+    clearTimeout(this.timer);
+    this.timer = undefined;
   }
-  /** @internal Shows a saved display over already-loaded Ink state, resuming a waiting command. */
-  [restoreDisplay](display: NarrativeDisplay, history?: readonly HistoryEntry[]) {
-    this.generation++;
+  /**
+   * @internal Shows a saved display over already-loaded Ink state, resuming a waiting command. A
+   * held line is held again, from the start of its delay; without `pace`, or in a flow that ended,
+   * it shows at once.
+   */
+  [restoreDisplay](
+    display: NarrativeDisplay,
+    history?: readonly HistoryEntry[],
+    pending?: PendingLine,
+  ) {
+    this[invalidate]();
     const limit = this.historyLimit;
-    const kept =
+    let kept: readonly HistoryEntry[] =
       limit === null
         ? []
         : limit === Infinity
           ? [...(history ?? [])]
           : (history ?? []).slice(-limit);
     this.historyId = kept.reduce((max, entry) => Math.max(max, entry.id), this.historyId);
+    const held = pending && {
+      text: pending.text,
+      tags: [...pending.tags],
+      speaker: pending.speaker,
+    };
+    // A flow that can't go on keeps its held line as said.
+    if (held && display.status === "ended") kept = this.record({ type: "line", ...held }, kept);
+    const hold = held && display.status !== "ended";
     this.update({
       ...display,
       tags: [...display.tags],
-      choices: this.choices(),
+      choices: hold ? [] : this.choices(),
       lineId: this.snapshot.lineId + 1,
       history: kept,
+      pending: hold ? held : null,
     });
     this.emit({ type: "restore" });
+    if (hold && !this.pace) this.showPending();
     // A save taken while a command ran resumes after it; the command itself already happened.
-    if (display.status === "waiting") this.continueStory([]);
+    else if (display.status === "waiting") this.continueStory([]);
+    else this.schedule();
   }
 }

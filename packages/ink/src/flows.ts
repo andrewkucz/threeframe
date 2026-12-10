@@ -7,6 +7,7 @@ import {
   type HistoryEntry,
   type InkControllerOptions,
   type NarrativeDisplay,
+  type PendingLine,
 } from "./controller";
 import { invalidate, restoreDisplay } from "./internal";
 import {
@@ -29,6 +30,12 @@ export interface InkFlowsOptions {
   configure?: (story: Story) => void;
   /** Options for every flow's controller; `flow(name, options)` overrides them. */
   defaults?: InkFlowOptions;
+  /**
+   * Options for a flow by its name, over `defaults`, whenever its controller is created: by
+   * `flow(name)` or by `restore`, so flows a save brings back get them too. For kinds of flows
+   * named by a prefix, such as `chat:` threads that keep a transcript and play at a typing pace.
+   */
+  flowOptions?: (name: string) => InkFlowOptions | undefined;
 }
 
 export interface InkFlowsSave {
@@ -38,8 +45,11 @@ export interface InkFlowsSave {
   ink: string;
   /** Where each flow's position stood in its passage, for lenient restores (`NarrativeSave`). */
   anchors?: Record<string, string>;
-  /** Each flow's display and transcript, by flow name (`""` is the default flow). */
-  flows: Record<string, { display: NarrativeDisplay; history?: readonly HistoryEntry[] }>;
+  /** Each flow's display, transcript and held line (`pace`), by name (`""` is the default flow). */
+  flows: Record<
+    string,
+    { display: NarrativeDisplay; history?: readonly HistoryEntry[]; pending?: PendingLine }
+  >;
 }
 
 /**
@@ -51,6 +61,7 @@ export class InkFlows {
   readonly story: Story;
   readonly storyId: string;
   private defaults: InkFlowOptions;
+  private flowOptions: InkFlowsOptions["flowOptions"];
   private controllers = new Map<string, InkController>();
   private unsubscribes = new Map<string, () => void>();
   private listeners = new Set<() => void>();
@@ -61,18 +72,20 @@ export class InkFlows {
       options.storyId ??
       fingerprint(typeof compiled === "string" ? compiled : JSON.stringify(compiled));
     this.defaults = options.defaults ?? {};
+    this.flowOptions = options.flowOptions;
     options.configure?.(this.story);
   }
 
   /**
-   * The controller for a flow, created on first use (later `options` are ignored). A new named flow
-   * starts at the top of the story, so it usually begins with `jump(knot)`.
+   * The controller for a flow, created on first use (later `options` are ignored) with `options`
+   * over `flowOptions(name)` and `defaults`. A new named flow starts at the top of the story, so it
+   * usually begins with `jump(knot)`.
    */
   flow(name: string = DEFAULT_FLOW, options?: InkFlowOptions): InkController {
     const existing = this.controllers.get(name);
     if (existing) return existing;
     const controller = new InkController(this.story, {
-      ...this.defaults,
+      ...this.optionsFor(name),
       ...options,
       storyId: this.storyId,
       flow: name,
@@ -81,6 +94,9 @@ export class InkFlows {
     this.unsubscribes.set(name, controller.subscribe(this.notify));
     this.notify();
     return controller;
+  }
+  private optionsFor(name: string): InkFlowOptions {
+    return { ...this.defaults, ...this.flowOptions?.(name) };
   }
   has(name: string = DEFAULT_FLOW) {
     return this.controllers.has(name);
@@ -110,13 +126,19 @@ export class InkFlows {
   };
   private notify = () => this.listeners.forEach((listener) => listener());
 
+  /** Cancels what every flow has scheduled (held lines, command continuations). */
+  dispose() {
+    for (const controller of this.controllers.values()) controller.dispose();
+  }
+
   save(): InkFlowsSave {
     const flows: InkFlowsSave["flows"] = {};
     for (const [name, controller] of this.controllers) {
-      const { text, tags, speaker, status, history } = controller.getSnapshot();
+      const { text, tags, speaker, status, history, pending } = controller.getSnapshot();
       flows[name] = {
         display: { text, tags: [...tags], speaker, status },
         ...(history.length > 0 && { history }),
+        ...(pending && { pending }),
       };
     }
     const ink = this.story.state.ToJson();
@@ -131,8 +153,9 @@ export class InkFlows {
 
   /**
    * Restores every flow: the Ink state, then each saved flow's display and transcript (creating
-   * controllers as needed). Controllers missing from the save start over as idle. Throws without
-   * changing anything if the save is invalid, or belongs to another story.
+   * controllers as needed). A line held by `pace` is held again, from the start of its delay.
+   * Controllers missing from the save start over as idle. Throws without changing anything if the
+   * save is invalid, or belongs to another story.
    *
    * With `lenient`, a save of an earlier version of the story restores what still fits instead:
    * variables, visit counts and every flow whose place can still be found. A flow whose place is
@@ -148,7 +171,9 @@ export class InkFlows {
       typeof save.ink !== "string" ||
       typeof save.flows !== "object" ||
       save.flows === null ||
-      !Object.values(save.flows).every((flow) => validateDisplay(flow?.display, flow?.history))
+      !Object.values(save.flows).every((flow) =>
+        validateDisplay(flow?.display, flow?.history, flow?.pending),
+      )
     )
       throw new Error("This save is invalid or belongs to a different story.");
     for (const controller of this.controllers.values()) controller[invalidate]();
@@ -166,7 +191,10 @@ export class InkFlows {
     }
     // Flows saved with a transcript come back keeping one, even before the host asks for them.
     for (const [name, flow] of Object.entries(save.flows))
-      this.flow(name, flow.history ? { history: true } : undefined);
+      this.flow(
+        name,
+        flow.history && !this.optionsFor(name).history ? { history: true } : undefined,
+      );
     const idle: NarrativeDisplay = { text: "", tags: [], speaker: null, status: "idle" };
     // Displays first, then resume flows that were waiting on a command, each in its own flow.
     const waiting: (() => void)[] = [];
@@ -179,7 +207,7 @@ export class InkFlows {
           : saved.display;
       if (display.status === "waiting")
         waiting.push(() => controller[restoreDisplay](display, saved?.history));
-      else controller[restoreDisplay](display, saved?.history);
+      else controller[restoreDisplay](display, saved?.history, saved?.pending);
     }
     waiting.forEach((resume) => resume());
     return report;
