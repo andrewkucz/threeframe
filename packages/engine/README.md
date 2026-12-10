@@ -99,7 +99,24 @@ const actors = new StageActors(); // live sprites, e.g. for bone anchors over ch
 </AssetProvider>;
 ```
 
-Sprites and image backdrops load through `store` from `source` (plain URLs by default); share the host's store so assets it preloaded with `stageAssets(world, source)` are reused. `dialogue` takes `InkDialogue` options over a layout scaled to the world's design size, with speakers from its characters. `hideDialogue`, `paused`, `ready` (draws only the background until true), `effects`, `dialogueRef` (for keyboard input), `hideCustom`, `onSceneError`, `onError` and `onWarning` complete it. `GamePlayer` is a `ScenePlayer` of `session.runner` plus menus.
+Sprites and image backdrops load through `store` from `source` (plain URLs by default); share the host's store so assets it preloaded with `stageAssets(world, source)` are reused. `dialogue` takes `InkDialogue` options over a layout scaled to the world's design size, with speakers from its characters. `hideDialogue`, `paused`, `ready` (draws only the background until true), `effects`, `dialogueRef` (for keyboard input), `hideCustom`, `curtain`, `onSceneError`, `onError` and `onWarning` complete it. `GamePlayer` is a `ScenePlayer` of `session.runner` plus menus.
+
+### Transitions
+
+The player draws the runner's [transitions](../game/README.md#transitions). While a curtain is up the dialogue box is hidden (so a new scene's first line types once it's visible), a custom scene gets `scene.paused`, and a scene that just ended keeps drawing, frozen, until the curtain covers it. Once the screen is covered, the player keeps it covered until the new stage's backdrop and visible sprites have loaded through `store`, for up to 6 s.
+
+`SceneCurtain` is the curtain itself: a DOM layer that fills its parent, fades in step with the runner, shows the caption while covered, and takes pointer events while it's up. `ScenePlayer` renders one over its canvas. To cover your own DOM too, such as a HUD or a phone in `StageLayer`s, pass `curtain={false}` and render `SceneCurtain` after them:
+
+```tsx
+<StageFrame width={1280} height={720}>
+  <ScenePlayer runner={runner} store={store} curtain={false} />
+  <StageLayer>{/* HUD */}</StageLayer>
+  <SceneCurtain runner={runner} captionClassName="caption" />
+  {menuOpen && <StageLayer>{/* a menu, over the curtain */}</StageLayer>}
+</StageFrame>
+```
+
+It takes `className` and `style`, and `captionClassName` (which drops the default caption look) and `captionStyle`. The curtain doesn't block keys: check `runner.getSnapshot().curtain` in your handlers. `GamePlayer` puts it over its stage and HUD and under its menus, and ignores play keys while it's up.
 
 ## GameDefinition
 

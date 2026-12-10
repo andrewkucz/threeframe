@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import { gameAssets } from "./assets";
+import { SceneCurtain } from "./curtain";
 import { useGameSnapshot, useStageAudio, type StageAudioOptions } from "./hooks";
 import { ScenePlayer, type SceneDialogueOptions } from "./ScenePlayer";
 import { StageActors, type StageViewProps } from "./StageView";
@@ -208,6 +209,8 @@ export function GamePlayer({
       return;
     }
     if (paused || !playing || target.closest("button, input, textarea, select")) return;
+    // Nothing reaches play while a transition's curtain is up.
+    if (session.runner.getSnapshot().curtain) return;
     // Without dialogue on screen (custom scenes between conversations) keys reach the scene.
     const dialogueView = dialogueRef.current;
     if (!dialogueView) return;
@@ -258,6 +261,7 @@ export function GamePlayer({
         actors={actors}
         dialogueRef={dialogueRef}
         hideCustom={!!failedScene}
+        curtain={false}
         onSceneError={onSceneError}
         onError={reportUiError}
         onWarning={stageWarning}
@@ -268,6 +272,8 @@ export function GamePlayer({
       {playing && Hud && <Hud {...screenProps} />}
       {playing && !menu && MenuButton && <MenuButton {...screenProps} />}
       {overlay}
+      {/* A transition's curtain covers play and its HUD, but not the screens and menus. */}
+      <SceneCurtain runner={session.runner} />
       {snapshot.phase === "title" && !menu && Title && <Title {...screenProps} />}
       {snapshot.phase === "level-complete" && LevelComplete && <LevelComplete {...screenProps} />}
       {snapshot.phase === "game-over" && !menu && GameOver && <GameOver {...screenProps} />}

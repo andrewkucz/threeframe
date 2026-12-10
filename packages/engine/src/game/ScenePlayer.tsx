@@ -10,6 +10,7 @@ import {
 } from "@threeframe/ink";
 import {
   Suspense,
+  useEffect,
   useMemo,
   useState,
   useSyncExternalStore,
@@ -17,8 +18,13 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
+import { stageAssets } from "./assets";
+import { SceneCurtain } from "./curtain";
 import { CustomSceneOverlay, CustomSceneView } from "./custom";
 import { StageActors, StageView, type StageViewProps } from "./StageView";
+
+/** The longest a curtain waits for the new stage's assets before opening anyway, in ms. */
+const CURTAIN_LOAD_LIMIT = 6000;
 
 export type SceneDialogueOptions = Omit<
   InkDialogueProps,
@@ -57,6 +63,11 @@ export interface ScenePlayerProps {
   dialogueRef?: Ref<DialogueHandle>;
   /** Stops drawing the running custom scene, e.g. after it failed. */
   hideCustom?: boolean;
+  /**
+   * Draws the runner's curtain over the player during transitions (default). Pass `false` to
+   * place a `SceneCurtain` yourself, above DOM layers of your own that it should cover too.
+   */
+  curtain?: boolean;
   /** A custom scene's component threw. */
   onSceneError?: (error: Error) => void;
   /** The dialogue view failed to render a line. */
@@ -86,6 +97,7 @@ export function ScenePlayer({
   actors: providedActors,
   dialogueRef,
   hideCustom = false,
+  curtain: drawCurtain = true,
   onSceneError,
   onError,
   onWarning,
@@ -120,13 +132,44 @@ export function ScenePlayer({
   }, [dialogue, speakers, width, height]);
 
   const { controller, scene } = snapshot;
-  const custom = scene && !hideCustom ? snapshot.custom : null;
+  const live = scene && !hideCustom ? snapshot.custom : null;
+  // A custom scene that has ended stays on screen, frozen, until a transition's curtain covers it.
+  const custom = live ?? (hideCustom ? null : (snapshot.leaving?.custom ?? null));
+  // While the curtain is up, play takes no input, and lines wait for the screen to be uncovered.
+  const covered = !!snapshot.curtain;
+  const customPaused = paused || covered || !live;
   // Custom scenes show their conversations one at a time; story scenes show their whole story.
   const talk = snapshot.custom ? snapshot.custom.talk : controller;
   const talkKey = snapshot.custom
     ? `custom:${snapshot.custom.handle.id}:${snapshot.custom.talkId}`
     : `${controller?.storyId}:${controller?.flow ?? ""}:${String(scene?.id)}`;
   const report = (error: Error) => onSceneError?.(error);
+
+  // Once the curtain has covered the screen, it stays closed until the new stage's backdrop and
+  // sprites have loaded, so it never opens on a stage that's still coming in.
+  const { stage } = snapshot;
+  const holding = snapshot.curtain?.phase === "closed" && ready;
+  const needed = useMemo(() => {
+    if (!holding) return [];
+    const assets = stageAssets(world, source);
+    return [
+      stage.backdrop.id ? assets.backdrop(stage.backdrop.id) : null,
+      ...Object.values(stage.characters)
+        .filter((character) => character.visible)
+        .map((character) => assets.sprite(character.id, character.view)),
+    ].filter((asset) => !!asset);
+  }, [holding, world, source, stage.backdrop.id, stage.characters]);
+  const neededKey = needed.map((asset) => asset.key).join("\n");
+  useEffect(() => {
+    if (!needed.length) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const limit = new Promise<void>((resolve) => (timer = setTimeout(resolve, CURTAIN_LOAD_LIMIT)));
+    runner.holdCurtain(
+      Promise.race([store.preload(needed).catch(() => {}), limit]).finally(() =>
+        clearTimeout(timer),
+      ),
+    );
+  }, [runner, store, neededKey]);
 
   return (
     <>
@@ -157,14 +200,14 @@ export function ScenePlayer({
                       runner={runner}
                       source={source}
                       custom={custom}
-                      paused={paused}
+                      paused={customPaused}
                       actors={actors}
                       onError={report}
                     />
                   )}
                   {children}
                 </StageView>
-                {scene && talk && snapshot.stage.dialogue.visible && !hideDialogue && (
+                {scene && talk && snapshot.stage.dialogue.visible && !hideDialogue && !covered && (
                   <InkDialogue
                     key={talkKey}
                     {...dialogueOptions}
@@ -185,12 +228,13 @@ export function ScenePlayer({
           runner={runner}
           source={source}
           custom={custom}
-          paused={paused}
+          paused={customPaused}
           actors={actors}
           onError={report}
           store={store}
         />
       )}
+      {drawCurtain && <SceneCurtain runner={runner} />}
     </>
   );
 }

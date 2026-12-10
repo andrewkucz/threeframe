@@ -305,11 +305,30 @@ runner.setStage(sceneStage(world, { id: "harbor-idle", backdrop: "dusk" })); // 
 
 Each scene starts from the previous stage: characters it casts keep the look they had (skins, colors, attachments), and new ones start in their manifest's. A cast entry can give a character a look for that scene alone with `skin` (replacing its skins) and `colors` (over its colors), for example someone still dressed as an earlier scene left them: `cast: [{ id: "ada", at: "left", skin: ["body/ada", "clothes/top/coat"], colors: { top: "#1d2747" } }]`.
 
-`play` resolves when the scene ends, or with null when it is stopped or replaced by another `start`. `start` resolves as soon as the scene is running and reports its end with a `scene-end` event. The runner never chooses what plays next: `goto`, `end_scene`, `end_level`, `game_over` and `end_game` end the scene and come back as its `action`, for the host to act on. `getSnapshot()` has the scene, its `controller`, the custom scene, the stage, `loading`, `paused` and `error`.
+`play` resolves when the scene ends, or with null when it is stopped or replaced by another `start`. `start` resolves as soon as the scene is running and reports its end with a `scene-end` event. The runner never chooses what plays next: `goto`, `end_scene`, `end_level`, `game_over` and `end_game` end the scene and come back as its `action`, for the host to act on. `getSnapshot()` has the scene, its `controller`, the custom scene, the stage, `loading`, `paused` and `error`, and `curtain` and `leaving` for [transitions](#transitions).
 
 `story` can also be an `InkController`, such as a flow of a story the whole game shares (`InkFlows` in `@threeframe/ink`). The runner then plays it from `knot` and hands it back when the scene ends: while the scene plays it takes the controller's command lines (`>>>`) and binds the scene type's externals, and restores both afterwards. Variables are the host's to bind, since the story outlives the scene. Stories the runner compiles or loads get their variables bound for the scene.
 
 `saveScene()` returns the stage and, for stories the runner made, the exact story position (`{ stage, narrative?, custom? }`); `start(scene, { story, restore })` resumes it. A shared story is saved by its host, so restoring with a controller only restores the stage. `run(text)` runs a directive, `updateStage(fn)` changes the stage directly, and `setPaused`, `setSkipping` and `stop` cover menus and fast-forward.
+
+### Transitions
+
+A transition covers the screen while play moves somewhere else: it closes a curtain (black by default), swaps what's on screen while it's covered, holds a beat and opens again. Pass one to `start`, `play` or `setStage`, or run any change behind one with `transition`:
+
+```ts
+runner.start(scene, { story, knot: "harbor", transition: { caption: "The harbor · Dusk" } });
+runner.setStage(sceneStage(world, { id: "harbor-idle", backdrop: "dusk" }), { transition: {} });
+await runner.transition(() => hideMap(), { color: "#fff", out: 0.3 }); // resolves once open again
+runner.holdCurtain(loadNextArea()); // while one is up: keeps it covered until this settles
+```
+
+- **Timing** (`SceneTransition`): `color`, `out`, `hold` and `in` in seconds, and an optional `caption` to show while it's covered. Missing values come from `DEFAULT_TRANSITION` (0.5 s out, 0.2 s held, 0.6 s in).
+- **State changes at once; the screen changes when covered.** The scene starts (and its `start` resolves) only once the curtain is closed, and a stage set behind one takes no cross-fade. A scene that ends or is replaced stays on screen as `snapshot.leaving` (its `scene`, and its custom scene's state, frozen) until a curtain covers it or, with none coming, until the next task, so renderers can keep drawing it through the fade.
+- **One curtain at a time.** A transition requested while one is up joins it: its change runs once the screen is covered, or straight away if it already is, and one asked for while the curtain is opening closes it again. A change that returns a promise, such as a story loader, keeps the screen covered until it settles, and so does `holdCurtain`.
+- **`snapshot.curtain`** is `{ id, phase, color, duration, since, caption }` while one is up, with `phase` going `closing`, `closed` and `opening`, and `since` the `performance.now()` the phase started, so a renderer can animate it in step. It runs on real time: pausing doesn't stop it, and skipping makes it instant.
+- **Saves are never mid-transition.** `saveStage()` is the stage play is going to, and `saveScene()` is null for a scene still waiting for its curtain, so a save made under one loads with no curtain and that scene from its start.
+
+`@threeframe/engine`'s `ScenePlayer` and `GamePlayer` draw the curtain (`SceneCurtain`).
 
 ## Variables
 

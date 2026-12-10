@@ -1,8 +1,9 @@
 import { InkController, compileInk, declareInkGlobals } from "@threeframe/ink";
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { Calendar } from "../src/calendar";
 import type { StageWorld } from "../src/manifest";
-import { SceneRunner, type RunnerEvent } from "../src/runner";
+import { SceneRunner, type CurtainState, type RunnerEvent } from "../src/runner";
+import { sceneStage } from "../src/stage";
 import {
   bindVariables,
   createVariableStore,
@@ -172,6 +173,188 @@ Busy day.
     await other.start({ id: "a", backdrop: "hall" }, { story, restore: save });
     expect(text(other)).toBe("Two.");
     expect(other.getSnapshot().stage.backdrop.id).toBe("yard");
+  });
+});
+
+describe("SceneRunner transitions", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** The curtain's phases as they happen, without repeats. */
+  function phases(runner: SceneRunner) {
+    const seen: (CurtainState["phase"] | "open")[] = [];
+    runner.subscribe(() => {
+      const phase = runner.getSnapshot().curtain?.phase ?? "open";
+      if (seen.at(-1) !== phase) seen.push(phase);
+    });
+    return seen;
+  }
+  const lockpick = { id: "lockpick", outcomes: ["won"] };
+
+  it("starts a scene behind a curtain: it plays once the screen is covered, then the curtain opens", async () => {
+    const story = await compileInk("Hi. # speaker:ada\nBye.\n");
+    vi.useFakeTimers();
+    const runner = new SceneRunner({ world });
+    runner.setStage(sceneStage(world, { id: "idle", backdrop: "hall" }));
+    const seen = phases(runner);
+    const ended = runner.play(
+      { id: "yard", backdrop: "yard", cast: [{ id: "ada", at: "left" }] },
+      { story, transition: { out: 0.5, hold: 0.2, in: 0.6, caption: "The yard · Morning" } },
+    );
+    expect(runner.getSnapshot().curtain).toMatchObject({
+      phase: "closing",
+      color: "#000000",
+      duration: 0.5,
+      caption: "The yard · Morning",
+    });
+    // Nothing changes on screen while the curtain closes.
+    expect(runner.getSnapshot().scene).toBeNull();
+    expect(runner.saveScene()).toBeNull();
+    await vi.advanceTimersByTimeAsync(499);
+    expect(runner.getSnapshot().stage.backdrop.id).toBe("hall");
+    await vi.advanceTimersByTimeAsync(1);
+    // Covered: the scene is running, and its backdrop is up at once, with no cross-fade.
+    expect(runner.getSnapshot().curtain).toMatchObject({ phase: "closed", duration: 0 });
+    expect(runner.getSnapshot().scene?.id).toBe("yard");
+    expect(runner.getSnapshot().stage.backdrop).toEqual({ id: "yard", duration: 0 });
+    expect(text(runner)).toBe("Hi.");
+    await vi.advanceTimersByTimeAsync(200);
+    expect(runner.getSnapshot().curtain).toMatchObject({ phase: "opening", duration: 0.6 });
+    await vi.advanceTimersByTimeAsync(600);
+    expect(runner.getSnapshot().curtain).toBeNull();
+    expect(seen).toEqual(["closing", "closed", "opening", "open"]);
+    runner.getSnapshot().controller!.advance();
+    runner.getSnapshot().controller!.advance();
+    await expect(ended).resolves.toMatchObject({ scene: { id: "yard" } });
+  });
+
+  it("keeps a custom scene that ended on screen until the curtain covers it, or lets it go", async () => {
+    vi.useFakeTimers();
+    const runner = new SceneRunner({ world, customScenes: [lockpick] });
+    const scene = { id: "lock", kind: "custom" as const, component: "lockpick", backdrop: "hall" };
+    // With nothing after it, it goes as soon as the host has had its say.
+    let ended = runner.play(scene);
+    await vi.advanceTimersByTimeAsync(0);
+    let handle = runner.getSnapshot().custom!.handle;
+    handle.complete("won");
+    await ended;
+    expect(runner.getSnapshot()).toMatchObject({ scene: null, custom: null });
+    expect(runner.getSnapshot().leaving?.custom?.handle).toBe(handle);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runner.getSnapshot().leaving).toBeNull();
+
+    // A transition that follows keeps it up, frozen, until the screen is covered.
+    ended = runner.play(scene);
+    await vi.advanceTimersByTimeAsync(0);
+    handle = runner.getSnapshot().custom!.handle;
+    const next = ended.then(() =>
+      runner.setStage(sceneStage(world, { id: "after", backdrop: "yard" }), {
+        transition: { out: 0.3 },
+      }),
+    );
+    handle.complete("won");
+    await next;
+    expect(handle.active).toBe(false);
+    await vi.advanceTimersByTimeAsync(299);
+    expect(runner.getSnapshot().leaving?.custom?.handle).toBe(handle);
+    expect(runner.getSnapshot().stage.backdrop.id).toBe("hall");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(runner.getSnapshot().leaving).toBeNull();
+    expect(runner.getSnapshot().stage.backdrop).toEqual({ id: "yard", duration: 0 });
+  });
+
+  it("replaces a running scene behind a curtain, which stays on screen until it's covered", async () => {
+    const story = await compileInk("One.\nTwo.\n");
+    vi.useFakeTimers();
+    const runner = new SceneRunner({ world });
+    const first = runner.play({ id: "a", backdrop: "hall" }, { story });
+    await vi.advanceTimersByTimeAsync(0);
+    const started = runner.start({ id: "b", backdrop: "yard" }, { story, transition: {} });
+    await expect(first).resolves.toBeNull();
+    expect(runner.getSnapshot().leaving?.scene.id).toBe("a");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(runner.getSnapshot().leaving?.scene.id).toBe("a");
+    await vi.advanceTimersByTimeAsync(400);
+    await started;
+    expect(runner.getSnapshot()).toMatchObject({ scene: { id: "b" }, leaving: null });
+  });
+
+  it("shares one curtain between transitions that overlap, and holds it for what's still loading", async () => {
+    vi.useFakeTimers();
+    const runner = new SceneRunner({ world });
+    const made: string[] = [];
+    const timing = { out: 0.5, hold: 0.2, in: 0.6 };
+    let done = false;
+    void runner.transition(() => made.push("a"), timing).then(() => (done = true));
+    await vi.advanceTimersByTimeAsync(100);
+    // Asked for while it closes: made with the first, and its caption shows.
+    void runner.transition(() => made.push("b"), { caption: "Later" });
+    await vi.advanceTimersByTimeAsync(400);
+    expect(made).toEqual(["a", "b"]);
+    expect(runner.getSnapshot().curtain).toMatchObject({ phase: "closed", caption: "Later" });
+    // Asked for while it's covered: made at once, and the hold starts over.
+    await vi.advanceTimersByTimeAsync(150);
+    void runner.transition(() => made.push("c"));
+    expect(made).toEqual(["a", "b", "c"]);
+    let loaded!: () => void;
+    runner.holdCurtain(new Promise<void>((resolve) => (loaded = resolve)));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(runner.getSnapshot().curtain?.phase).toBe("closed");
+    loaded();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runner.getSnapshot().curtain?.phase).toBe("opening");
+    // Asked for while it opens: it closes again.
+    await vi.advanceTimersByTimeAsync(300);
+    void runner.transition(() => made.push("d"));
+    expect(runner.getSnapshot().curtain?.phase).toBe("closing");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(made).toEqual(["a", "b", "c", "d"]);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(800);
+    expect(runner.getSnapshot().curtain).toBeNull();
+    expect(done).toBe(true);
+  });
+
+  it("holds the curtain until a change's promise settles, such as a scene whose story loads", async () => {
+    const story = await compileInk("Loaded.\n");
+    vi.useFakeTimers();
+    const runner = new SceneRunner({ world });
+    let release!: () => void;
+    const loading = new Promise<void>((resolve) => (release = resolve));
+    const started = runner.start(
+      { id: "late", backdrop: "yard" },
+      { story: async () => (await loading, story), transition: { out: 0.1, hold: 0.1 } },
+    );
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(runner.getSnapshot()).toMatchObject({ loading: true, curtain: { phase: "closed" } });
+    release();
+    await started;
+    expect(text(runner)).toBe("Loaded.");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runner.getSnapshot().curtain?.phase).toBe("opening");
+  });
+
+  it("saves the stage a transition is about to put up, and goes instantly while skipping", async () => {
+    vi.useFakeTimers();
+    const runner = new SceneRunner({ world });
+    runner.setStage(sceneStage(world, { id: "here", backdrop: "hall" }));
+    runner.setStage(sceneStage(world, { id: "there", backdrop: "yard" }), { transition: {} });
+    expect(runner.getSnapshot().stage.backdrop.id).toBe("hall");
+    expect(runner.saveStage().backdrop.id).toBe("yard");
+    runner.setSkipping(true);
+    await vi.advanceTimersByTimeAsync(5);
+    expect(runner.getSnapshot()).toMatchObject({
+      curtain: null,
+      stage: { backdrop: { id: "yard" } },
+    });
+    runner.setSkipping(false);
+    // Disposed midway, it stops where it is.
+    void runner.transition(() => {
+      throw new Error("Never made");
+    });
+    runner.dispose();
+    await vi.advanceTimersByTimeAsync(2000);
   });
 });
 
