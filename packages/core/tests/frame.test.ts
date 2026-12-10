@@ -6,6 +6,8 @@ import {
   designToCanvas,
   designToWorld,
   fitStage,
+  stageLayerStyle,
+  supportsStandardZoom,
   worldToDesign,
 } from "../src/frame";
 import { projectToCanvas } from "../src/projection";
@@ -113,5 +115,44 @@ describe("design-space converters", () => {
     expect(worldToDesign({ x: 0, y: 0 }, design)).toEqual({ x: 640, y: 360 });
     expect(worldToDesign({ x: -640, y: 360 }, design)).toEqual({ x: 0, y: 0 });
     expect(designToWorld({ x: 1280, y: 720 }, design)).toEqual({ x: 640, y: -360 });
+  });
+});
+
+describe("stageLayerStyle", () => {
+  const fit = fitStage({ width: 900, height: 520 }, design);
+
+  it("zooms by default, with its offsets in design pixels", () => {
+    const style = stageLayerStyle(fit, design);
+    expect(style.zoom).toBe(fit.scale);
+    expect(style.width).toBe(1280);
+    expect(style.height).toBe(720);
+    // `zoom` multiplies the offsets back up to the fit's CSS pixels.
+    expect((style.left as number) * fit.scale).toBeCloseTo(fit.left, 9);
+    expect((style.top as number) * fit.scale).toBeCloseTo(fit.top, 9);
+    expect(style.transform).toBeUndefined();
+    expect(style.pointerEvents).toBe("none");
+    expect(style["--tf-stage-scale"]).toBe(fit.scale);
+  });
+
+  it("scales with a transform when asked", () => {
+    const style = stageLayerStyle(fit, design, "transform");
+    expect(style.zoom).toBeUndefined();
+    expect(style.left).toBe(0);
+    expect(style.top).toBe(0);
+    expect(style.transform).toBe(`translate(${fit.left}px, ${fit.top}px) scale(${fit.scale})`);
+    expect(style.transformOrigin).toBe("0 0");
+    expect(style["--tf-stage-scale"]).toBe(fit.scale);
+  });
+
+  it("places a cropped (cover) layer at negative offsets", () => {
+    const cover = fitStage({ width: 640, height: 720 }, design, "cover");
+    const style = stageLayerStyle(cover, design);
+    expect(style.left).toBe(-320);
+    expect(style.top).toBe(0);
+    expect(style.zoom).toBe(1);
+  });
+
+  it("has no standard zoom without a DOM, so layers fall back to transforms", () => {
+    expect(supportsStandardZoom()).toBe(false);
   });
 });

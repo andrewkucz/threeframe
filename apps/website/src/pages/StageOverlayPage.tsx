@@ -7,6 +7,7 @@ import {
   useOwnedAssetStore,
   useStageFrame,
   type StageFitMode,
+  type StageLayerScaling,
 } from "@threeframe/core";
 import {
   SpineBoneAnchors,
@@ -60,7 +61,7 @@ function DesignMarks() {
 }
 
 /** The canvas plus a layer whose bubble follows the character's head through bone anchors. */
-function DemoStage() {
+function DemoStage({ scaling }: { scaling: StageLayerScaling }) {
   const frame = useStageFrame();
   const latest = useRef(frame);
   latest.current = frame;
@@ -89,7 +90,7 @@ function DemoStage() {
           />
         </Suspense>
       </SceneCanvas>
-      <StageLayer>
+      <StageLayer scaling={scaling}>
         <DesignMarks />
         <div ref={bubble} className="stage-demo-bubble">
           Laid out in design pixels
@@ -169,6 +170,7 @@ export default function StageOverlayPage() {
   const store = useOwnedAssetStore();
   const [shape, setShape] = useState<Shape>("stage");
   const [fit, setFit] = useState<StageFitMode>("contain");
+  const [scaling, setScaling] = useState<StageLayerScaling>("zoom");
   return (
     <div className="example-column">
       <Preview
@@ -192,12 +194,20 @@ export default function StageOverlayPage() {
             >
               fit: {fit}
             </button>
+            <button
+              className="small-button"
+              aria-pressed={scaling === "transform"}
+              onClick={() => setScaling(scaling === "zoom" ? "transform" : "zoom")}
+            >
+              scaling: {scaling}
+            </button>
           </>
         }
         footer={
           <span className="preview-caption">
             The layer's marks sit at fixed design coordinates; the bubble follows a bone anchor.
-            Hover the Menu button to read the pointer in design units.
+            Hover the Menu button to read the pointer in design units. Compare the layer's text with
+            scaling set to zoom and to transform.
           </span>
         }
       >
@@ -210,7 +220,7 @@ export default function StageOverlayPage() {
         >
           <AssetProvider store={store}>
             <StageFrame width={1280} height={720} fit={fit}>
-              <DemoStage />
+              <DemoStage scaling={scaling} />
             </StageFrame>
           </AssetProvider>
         </div>

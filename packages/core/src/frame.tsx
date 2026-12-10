@@ -188,30 +188,92 @@ export function StageFrame({
   );
 }
 
-export type StageLayerProps = ComponentProps<"div">;
+/**
+ * How a `StageLayer` scales its design-pixel box onto the frame.
+ *
+ * - `zoom`: CSS `zoom`, so the browser lays the layer out at its final size. Text, borders and
+ *   boxes land on whole device pixels and stay crisp at any scale. Measuring works as under a
+ *   transform: `getBoundingClientRect` gives zoomed (on-screen) pixels, and `offsetWidth` and the
+ *   like give design pixels. Text is shaped at its final size, so a line can wrap a hair
+ *   differently than at the design size.
+ * - `transform`: laid out in design pixels, then scaled with a CSS transform. Geometry is exact,
+ *   but at a fractional scale every edge and baseline falls between device pixels, so text and
+ *   hairlines come out soft.
+ */
+export type StageLayerScaling = "zoom" | "transform";
+
+let standardZoom: boolean | undefined;
+
+/**
+ * Whether the browser implements standard CSS `zoom` (Chrome 128+, Firefox 126+): a zoomed
+ * element's descendants report their on-screen size from `getBoundingClientRect`, like a
+ * transform's. Older implementations report unzoomed sizes there, which breaks code that mixes
+ * element rects with pointer coordinates. Measured once with a hidden probe; false without a DOM.
+ */
+export function supportsStandardZoom(): boolean {
+  if (standardZoom !== undefined) return standardZoom;
+  if (typeof document === "undefined" || !document.body) return false;
+  const probe = document.createElement("div");
+  probe.style.cssText = "position:absolute;left:0;top:0;visibility:hidden;zoom:0.5";
+  const child = document.createElement("div");
+  child.style.cssText = "width:100px;height:1px";
+  probe.append(child);
+  document.body.append(probe);
+  standardZoom = Math.abs(child.getBoundingClientRect().width - 50) < 1;
+  probe.remove();
+  return standardZoom;
+}
+
+/** The style that places a design-size layer over a frame's fitted design area. */
+export function stageLayerStyle(
+  fit: StageFit,
+  design: StageSize,
+  scaling: StageLayerScaling = "zoom",
+): CSSProperties & Record<"--tf-stage-scale", number> {
+  const base = {
+    position: "absolute",
+    width: design.width,
+    height: design.height,
+    pointerEvents: "none",
+    "--tf-stage-scale": fit.scale,
+  } as const;
+  // `zoom` multiplies the layer's own offsets too, so they're given in design pixels.
+  return scaling === "zoom"
+    ? { ...base, left: fit.left / fit.scale, top: fit.top / fit.scale, zoom: fit.scale }
+    : {
+        ...base,
+        left: 0,
+        top: 0,
+        transform: `translate(${fit.left}px, ${fit.top}px) scale(${fit.scale})`,
+        transformOrigin: "0 0",
+      };
+}
+
+export interface StageLayerProps extends ComponentProps<"div"> {
+  /**
+   * How the layer is scaled (see `StageLayerScaling`). Defaults to `zoom`, for crisp text;
+   * browsers without standard `zoom` get `transform`.
+   */
+  scaling?: StageLayerScaling;
+}
 
 /**
  * A DOM layer exactly the stage's design size, scaled and placed over the design area, so its
  * children are laid out in design pixels (a 1280 × 720 stage is a 1280 × 720 box). The layer lets
  * pointer events through to the canvas; give interactive children `pointer-events: auto`. The
- * scale is available to CSS as `--tf-stage-scale`. Renders nothing until the frame is measured.
+ * scale is available to CSS as `--tf-stage-scale`, and the scaling in use as `data-scaling`.
+ * Renders nothing until the frame is measured.
  */
-export function StageLayer({ style, children, ...props }: StageLayerProps) {
+export function StageLayer({ scaling = "zoom", style, children, ...props }: StageLayerProps) {
   const frame = useStageFrame();
   if (!frame.ready) return null;
-  const layout: CSSProperties & Record<"--tf-stage-scale", number> = {
-    position: "absolute",
-    left: 0,
-    top: 0,
-    width: frame.design.width,
-    height: frame.design.height,
-    transform: `translate(${frame.left}px, ${frame.top}px) scale(${frame.scale})`,
-    transformOrigin: "0 0",
-    pointerEvents: "none",
-    "--tf-stage-scale": frame.scale,
-  };
+  const mode = scaling === "zoom" && !supportsStandardZoom() ? "transform" : scaling;
   return (
-    <div style={{ ...layout, ...style }} {...props}>
+    <div
+      style={{ ...stageLayerStyle(frame, frame.design, mode), ...style }}
+      data-scaling={mode}
+      {...props}
+    >
       {children}
     </div>
   );
