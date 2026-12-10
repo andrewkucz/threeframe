@@ -160,7 +160,8 @@ export function stageCharacter(
 
 /**
  * The stage when a scene starts: its backdrop and cast, keeping camera, weather, overlay and the
- * looks of characters that carry over from the previous scene.
+ * looks of characters that carry over from the previous scene. A cast entry's `skin` and `colors`
+ * set a look for this scene over the carried one.
  */
 export function sceneStage(
   manifest: StageWorld,
@@ -170,7 +171,7 @@ export function sceneStage(
   const characters: Record<string, StageCharacter> = {};
   (scene.cast ?? []).forEach((member, index) => {
     const carried = previous.characters[member.id];
-    characters[member.id] = stageCharacter(manifest, member.id, {
+    const character = stageCharacter(manifest, member.id, {
       ...(carried && {
         view: carried.view,
         skin: carried.skin,
@@ -186,6 +187,9 @@ export function sceneStage(
       ...(member.skin !== undefined && { skin: member.skin }),
       ...(member.flip !== undefined && { flip: member.flip }),
     });
+    characters[member.id] = member.colors
+      ? { ...character, colors: { ...character.colors, ...member.colors } }
+      : character;
   });
   return {
     ...previous,

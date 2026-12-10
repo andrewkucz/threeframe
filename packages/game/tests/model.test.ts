@@ -3,7 +3,7 @@ import { checkCondition, evaluateCondition } from "../src/conditions";
 import { createDirectiveRegistry, directiveReader, parseDirective } from "../src/directives";
 import { lintScript } from "../src/lint";
 import { createManifest, parseManifest, validateManifest } from "../src/manifest";
-import { removeSkins, resolvePosition, wearSkins } from "../src/stage";
+import { removeSkins, resolvePosition, sceneStage, wearSkins } from "../src/stage";
 
 describe("directive grammar", () => {
   it("parses positional args, options, flags, quotes and numbers", () => {
@@ -86,6 +86,38 @@ describe("stage helpers", () => {
     expect(resolvePosition(manifest, "-15")).toBe(-15);
     expect(() => resolvePosition(manifest, "moon")).toThrow("Unknown stage position");
   });
+  it("starts a cast member in a look of the scene's own, over the one it carries", () => {
+    const world = {
+      characters: {
+        ada: {
+          name: "Ada",
+          sprite: { skeleton: "ada.json", atlas: "ada.atlas" },
+          skin: ["body/ada", "clothes/top/shirt1"],
+          colors: { hair: "#222222", top: "#ffffff" },
+        },
+      },
+    };
+    const first = sceneStage(world, { id: "a", cast: [{ id: "ada" }] });
+    // Recolored during the first scene: the look carries over to the next.
+    const recolored = {
+      ...first,
+      characters: { ada: { ...first.characters.ada, colors: { hair: "#c1b01c", top: "#ffffff" } } },
+    };
+    const look = sceneStage(
+      world,
+      { id: "b", cast: [{ id: "ada", skin: ["body/ada", "hat"], colors: { top: "#ff3399" } }] },
+      recolored,
+    ).characters.ada;
+    expect(look.skin).toEqual(["body/ada", "hat"]);
+    expect(look.colors).toEqual({ hair: "#c1b01c", top: "#ff3399" });
+    // Without one, a scene keeps the carried look.
+    expect(sceneStage(world, { id: "c", cast: [{ id: "ada" }] }, recolored).characters.ada).toEqual(
+      expect.objectContaining({
+        skin: ["body/ada", "clothes/top/shirt1"],
+        colors: { hair: "#c1b01c", top: "#ffffff" },
+      }),
+    );
+  });
 });
 
 const manifest = createManifest({
@@ -119,6 +151,11 @@ describe("manifest validation", () => {
           id: "one",
           scenes: [
             { id: "a", script: "a.ink", backdrop: "nope", next: "zzz", cast: [{ id: "bob" }] },
+            {
+              id: "b",
+              script: "b.ink",
+              cast: [{ id: "ada", skin: "hat", colors: { top: "pink!" } }],
+            },
           ],
         },
         { id: "one", scenes: [{ id: "a", script: "b.ink" }] },
@@ -132,6 +169,8 @@ describe("manifest validation", () => {
         "levels.0.scenes.0.backdrop",
         "levels.0.scenes.0.next",
         "levels.0.scenes.0.cast.0.id",
+        "levels.0.scenes.1.cast.0.skin",
+        "levels.0.scenes.1.cast.0.colors",
         "levels.1.id",
         "levels.1.scenes.0.id",
       ]),

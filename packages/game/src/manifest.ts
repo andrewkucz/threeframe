@@ -157,14 +157,21 @@ export type BackdropManifest =
 /** A stage position: a named mark (see `StageManifest.positions`) or an X coordinate. */
 export type StagePosition = string | number;
 
-/** A character on stage when a scene starts. */
+/**
+ * A character on stage when a scene starts. `skin` and `colors` give the character a look for this
+ * scene only, over the one it would otherwise start with (its own, or the one it carried over from
+ * the previous scene).
+ */
 export interface SceneCast {
   id: string;
   at?: StagePosition;
   /** Start hidden, for a later `>>> show`. */
   hidden?: boolean;
   animation?: string;
+  /** Skins to start with instead of the character's, combined in order. */
   skin?: readonly string[];
+  /** Colors by color group (or slot name), over the character's; groups not listed keep theirs. */
+  colors?: Readonly<Record<string, string>>;
   flip?: boolean;
 }
 
@@ -534,6 +541,17 @@ export function validateManifest(value: unknown, files?: readonly string[]): Man
           error(`${sat}.cast.${ci}.id`, `Unknown character: ${member.id}`);
         else if (!isRecord(characters[member.id]) || !(characters[member.id] as any).sprite)
           warn(`${sat}.cast.${ci}.id`, `${member.id} has no sprite, so it can't appear on stage.`);
+        if (!isRecord(member)) return;
+        if (
+          member.skin !== undefined &&
+          !(Array.isArray(member.skin) && member.skin.every((skin) => typeof skin === "string"))
+        )
+          error(`${sat}.cast.${ci}.skin`, "Expected a skin list.");
+        if (
+          member.colors !== undefined &&
+          (!isRecord(member.colors) || !Object.values(member.colors).every(isColor))
+        )
+          error(`${sat}.cast.${ci}.colors`, "Expected { group: hex color }.");
       });
     });
   });

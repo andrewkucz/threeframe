@@ -283,6 +283,8 @@ end?.action; // { type: "end-scene", outcome: "won" }, a goto…; null if the sc
 runner.setStage(sceneStage(world, { id: "harbor-idle", backdrop: "dusk" })); // between scenes
 ```
 
+Each scene starts from the previous stage: characters it casts keep the look they had (skins, colors, attachments), and new ones start in their manifest's. A cast entry can give a character a look for that scene alone with `skin` (replacing its skins) and `colors` (over its colors), for example someone still dressed as an earlier scene left them: `cast: [{ id: "ada", at: "left", skin: ["body/ada", "clothes/top/coat"], colors: { top: "#1d2747" } }]`.
+
 `play` resolves when the scene ends, or with null when it is stopped or replaced by another `start`. `start` resolves as soon as the scene is running and reports its end with a `scene-end` event. The runner never chooses what plays next: `goto`, `end_scene`, `end_level`, `game_over` and `end_game` end the scene and come back as its `action`, for the host to act on. `getSnapshot()` has the scene, its `controller`, the custom scene, the stage, `loading`, `paused` and `error`.
 
 `story` can also be an `InkController`, such as a flow of a story the whole game shares (`InkFlows` in `@threeframe/ink`). The runner then plays it from `knot` and hands it back when the scene ends: while the scene plays it takes the controller's command lines (`>>>`) and binds the scene type's externals, and restores both afterwards. Variables are the host's to bind, since the story outlives the scene. Stories the runner compiles or loads get their variables bound for the scene.
