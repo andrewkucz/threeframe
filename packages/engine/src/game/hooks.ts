@@ -3,7 +3,7 @@ import {
   GameSession,
   type GamePackage,
   type GameSessionOptions,
-  type SaveSlotInfo,
+  type SaveSlot,
   type SaveStore,
   type StageState,
 } from "@threeframe/game";
@@ -31,14 +31,17 @@ export function useGameSession(pkg: GamePackage, options?: GameSessionOptions) {
   return current.session;
 }
 
-/** Save slots with their saves, refreshed whenever a slot changes. `null` while loading. */
-export function useSaveSlots(store: SaveStore | null) {
+/**
+ * A store's slots as menus list them (`SaveStore.list()`), refreshed whenever a slot changes.
+ * `null` while loading.
+ */
+export function useSaveSlots<T, M>(store: SaveStore<T, M> | null) {
   const version = useSyncExternalStore(
     store?.subscribe ?? noopSubscribe,
     store?.getVersion ?? zero,
     store?.getVersion ?? zero,
   );
-  const [slots, setSlots] = useState<SaveSlotInfo[] | null>(null);
+  const [slots, setSlots] = useState<SaveSlot<M>[] | null>(null);
   useEffect(() => {
     if (!store) return setSlots([]);
     let active = true;

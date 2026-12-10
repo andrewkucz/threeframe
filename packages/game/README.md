@@ -239,7 +239,7 @@ Saving inside a custom scene restarts it on load, unless it keeps saved state (`
 
 ```ts
 const session = new GameSession(pkg, {
-  saves: { persister: localStoragePersister() }, // default; or a SaveStore, or false
+  saves: { persister: localStoragePersister() }, // default; or createSessionSaves(manifest), or false
   autosave: { sceneStart: true, choice: true, levelComplete: true },
   externals: { roll: (sides: number) => 1 + Math.floor(Math.random() * sides) }, // Ink functions
 });
@@ -255,9 +255,29 @@ Phases: `title` → `playing` → `level-complete` (`proceed()`) → … → `cr
 
 ### Saves
 
-`SaveStore` keeps manual slots plus one autosave slot over a `Persister` — `{ get, set, remove }`, sync or async — defaulting to `localStorage` (`memoryPersister()` for tests). `list()`, `read`, `write`, `delete` and `latest()`; subscribe for menus.
+`SaveStore<T, M>` keeps any game's saves in slots over a `Persister` — `{ get, set, remove }`, sync or async — defaulting to `localStorage` (`memoryPersister()` for tests, with a `quota` to test full storage). It has manual slots and a rotation of autosaves, and knows nothing of what a save holds: the game gives its save data's `version`, a `parse(data, version)` that checks and upgrades older data, and a `describe(data)` for what menus list with each save.
 
-A `SaveFile` is portable JSON (`format: "threeframe.save"`, `version: 1`): game id and version, timestamp, label, phase, progress (level, scene, completed scenes and levels, ending, playtime, variables at level start), variables, and optionally the exact scene state (Ink state and stage). If the scene's script changed since, the save resumes at the start of that scene instead. `serializeSave`, `saveFileName` and `parseSave(text, manifest)` export and import saves as files.
+```ts
+const saves = new SaveStore<MySave, { chapter: string }>({
+  gameId: "harbor",
+  version: 3, // of MySave; older saves go through parse, newer ones are refused
+  parse: (data, version) => upgrade(data, version), // throw (a SaveError or anything) to refuse
+  describe: (save) => ({ chapter: save.chapter }),
+  slots: 6,
+  autosaves: 3, // "auto", "auto-2", "auto-3": each autosave replaces the oldest
+});
+await saves.save("2", mySave, { label: "Before the storm" }); // a manual slot
+await saves.autosave(mySave); // only ever the autosave rotation
+await saves.list(); // autosaves newest first, then each manual slot: { slot, kind, entry: { savedAt, label, meta } | null }
+await saves.latest(); // "Continue": the latest save of any kind
+const loaded = await saves.load("2"); // { ok: true, value: { entry, data } } or { ok: false, error }
+```
+
+Each slot is one key holding a **save file**: a `SaveEnvelope` (`format: "threeframe.save-file"`) with the game's id, title and version, the data's `version`, the time, the label, the listed `meta` and the `data`. An index key holds every slot's entry, so `list()` never reads a save. Nothing throws: every operation returns a `SaveResult`, `{ ok: true, value }` or `{ ok: false, error }`, with a `SaveError` whose `code` is `empty`, `malformed`, `wrong-game`, `newer`, `quota` (storage is full), `storage` or `slot`, and whose `message` a menu can show. A write that fails leaves the slot as it was. Writes are serialized; `subscribe` and `getVersion` keep menus current (`useSaveSlots` in `@threeframe/engine`).
+
+`exportSlot(slot)` and `exportData(data)` give a file to save (`{ fileName, text }`), which `downloadSaveFile` downloads in a browser; `import(slot, text)` checks a file (`readSaveFile(file)` reads a picked one) and stores it, keeping its time and label. `open(text)` and `openSaveFile(text, { gameId, version, parse })` check a file without storing it: its format, that it's this game's, and that neither the file nor its data is newer than this build.
+
+A session's saves are a `SaveStore<SaveFile, SessionSaveMeta>` (`createSessionSaves(manifest)`). A `SaveFile` is portable JSON (`format: "threeframe.save"`, `version: 1`): game id and version, timestamp, label, phase, progress (level, scene, completed scenes and levels, ending, playtime, variables at level start), variables, and optionally the exact scene state (Ink state and stage). If the scene's script changed since, the save resumes at the start of that scene instead. `session.load(text)` takes an exported save file or a bare `SaveFile`, and `parseSave(value, manifest)` checks one.
 
 ## Scene runner
 

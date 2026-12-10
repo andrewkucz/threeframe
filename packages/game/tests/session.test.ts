@@ -2,8 +2,8 @@ import { memorySource } from "@threeframe/core";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { createManifest, validateManifest, type GameManifest } from "../src/manifest";
 import { createGameArchive, loadGamePackage, packageFromFiles } from "../src/package";
-import { AUTOSAVE_SLOT, SaveStore, memoryPersister, parseSave } from "../src/saves";
-import { GameSession, type GameEvent } from "../src/session";
+import { memoryPersister, parseSave } from "../src/saves";
+import { GameSession, createSessionSaves, type GameEvent } from "../src/session";
 
 const manifest: GameManifest = createManifest({
   id: "demo",
@@ -222,8 +222,8 @@ describe("GameSession", () => {
     expect(save.scene!.stage.effects).toEqual([]);
 
     const other = new GameSession(packageFromFiles(manifest, files), { saves: { persister } });
-    expect((await other.saves!.list()).map((slot) => [slot.slot, !!slot.save])).toEqual([
-      [AUTOSAVE_SLOT, true],
+    expect((await other.saves!.list()).map((slot) => [slot.slot, !!slot.entry])).toEqual([
+      ["auto", true],
       ["1", false],
       ["2", true],
       ["3", false],
@@ -234,7 +234,15 @@ describe("GameSession", () => {
     expect(other.getSnapshot().stage.backdrop.id).toBe("yard");
     // Exported text round-trips; saves for other games are refused.
     await other.load(JSON.stringify(save));
+    const exported = await other.saves!.exportSlot("2");
+    expect(exported.ok && exported.value.fileName).toMatch(/^demo-.*\.save\.json$/);
+    if (exported.ok) await other.load(exported.value.text);
+    expect(text(other)).toBe("Brave!");
     expect(() => parseSave({ ...save, game: { id: "else" } }, manifest)).toThrow("different game");
+    const elsewhere = exported.ok
+      ? exported.value.text.replace('"id": "demo"', '"id": "else"')
+      : "";
+    await expect(other.load(elsewhere)).rejects.toThrow("different game");
   });
 
   it("falls back to the scene start when the script changed since the save", async () => {
@@ -390,11 +398,7 @@ describe("game packages", () => {
   });
 
   it("lists the latest save across slots", async () => {
-    const store = new SaveStore({
-      gameId: "demo",
-      persister: memoryPersister(),
-      slots: ["a", "b"],
-    });
+    const store = createSessionSaves(manifest, { persister: memoryPersister(), slots: ["a", "b"] });
     const session = new GameSession(packageFromFiles(manifest, files), { saves: store });
     await session.newGame();
     await session.saveTo("a");

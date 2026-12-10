@@ -18,10 +18,11 @@ import {
   type RunnerEvent,
 } from "./runner";
 import {
-  AUTOSAVE_SLOT,
+  SAVE_FILE_FORMAT,
   SAVE_FORMAT,
   SAVE_VERSION,
   SaveStore,
+  openSaveFile,
   parseSave,
   type GamePhase,
   type GameProgress,
@@ -46,9 +47,13 @@ export interface GameSessionOptions {
   directives?: readonly DirectiveDefinition[];
   /**
    * Save slots. Defaults to `localStorage`, with the manifest's slot count and autosave setting.
-   * Pass options (for example a custom `persister`), your own store, or `false` for no saves.
+   * Pass options (for example a custom `persister`), your own store (`createSessionSaves`), or
+   * `false` for no saves.
    */
-  saves?: SaveStore | Omit<SaveStoreOptions, "gameId"> | false;
+  saves?:
+    | SessionSaves
+    | Pick<SaveStoreOptions<SaveFile, SessionSaveMeta>, SessionSaveOption>
+    | false;
   /** When to write the autosave slot; `false` never autosaves. */
   autosave?: AutosaveOptions | false;
   /**
@@ -65,6 +70,42 @@ export interface GameSessionOptions {
    * the session uses the headless part (props, outcomes, externals).
    */
   customScenes?: readonly CustomSceneType[];
+}
+
+/** What a session's save slots list for each save. */
+export interface SessionSaveMeta {
+  phase: GamePhase;
+  /** Seconds of play. */
+  playtime: number;
+  level: string | null;
+  scene: string | null;
+}
+
+/** A session's save slots: `SaveFile`s, listed with their phase, playtime, level and scene. */
+export type SessionSaves = SaveStore<SaveFile, SessionSaveMeta>;
+type SessionSaveOption = "persister" | "slots" | "autosaves" | "namespace";
+
+/** Save slots for a game's sessions, from its manifest: its slot count and autosave setting. */
+export function createSessionSaves(
+  manifest: GameManifest,
+  options: Pick<SaveStoreOptions<SaveFile, SessionSaveMeta>, SessionSaveOption> = {},
+): SessionSaves {
+  return new SaveStore<SaveFile, SessionSaveMeta>({
+    gameId: manifest.id,
+    gameTitle: manifest.title,
+    gameVersion: manifest.version,
+    version: SAVE_VERSION,
+    parse: (data) => parseSave(data, manifest),
+    describe: (save) => ({
+      phase: save.phase,
+      playtime: save.progress.playtime,
+      level: save.progress.level,
+      scene: save.progress.scene,
+    }),
+    slots: manifest.saves?.slots ?? 3,
+    autosaves: manifest.saves?.autosave === false ? 0 : 1,
+    ...options,
+  });
 }
 
 export type GameEvent =
@@ -128,7 +169,7 @@ export class GameSession {
   readonly manifest: GameManifest;
   /** Plays the scenes; the session decides which scene comes next. */
   readonly runner: SceneRunner;
-  readonly saves: SaveStore | null;
+  readonly saves: SessionSaves | null;
   private options: GameSessionOptions;
   private autosaveOptions: Required<AutosaveOptions> | false;
   private listeners = new Set<() => void>();
@@ -150,14 +191,9 @@ export class GameSession {
         ? null
         : options.saves instanceof SaveStore
           ? options.saves
-          : new SaveStore({
-              gameId: this.manifest.id,
-              slots: this.manifest.saves?.slots ?? 3,
-              autosave: this.manifest.saves?.autosave ?? true,
-              ...options.saves,
-            });
+          : createSessionSaves(this.manifest, options.saves);
     this.autosaveOptions =
-      options.autosave === false || !this.saves?.autosave
+      options.autosave === false || !this.saves?.autosaveSlots.length
         ? false
         : { sceneStart: true, choice: true, levelComplete: true, ...options.autosave };
     this.snapshot = {
@@ -652,43 +688,60 @@ export class GameSession {
     };
   }
 
-  /** Saves into a slot. */
+  /** Saves into a manual slot. Throws a `SaveError` if it can't, e.g. when storage is full. */
   async saveTo(slot: string, label?: string) {
     if (!this.saves) throw new Error("Saving is disabled for this game.");
     const save = this.createSave(true, label ? { label } : {});
-    await this.saves.write(slot, save);
+    const result = await this.saves.save(slot, save, save.label ? { label: save.label } : {});
+    if (!result.ok) throw result.error;
     this.emit({ type: "saved", slot, save });
     return save;
   }
 
   private autosave(withScene: boolean, overrides: Partial<SaveFile> = {}) {
-    if (!this.saves?.autosave) return;
+    if (!this.saves?.autosaveSlots.length) return;
     const save = this.createSave(withScene, overrides);
-    this.saves.write(AUTOSAVE_SLOT, save).then(
-      () => this.emit({ type: "saved", slot: AUTOSAVE_SLOT, save }),
-      (error: unknown) => this.warn("Autosave failed.", error),
-    );
+    void this.saves.autosave(save).then((result) => {
+      if (result.ok) this.emit({ type: "saved", slot: result.value.slot, save });
+      else this.warn("Autosave failed.", result.error);
+    });
   }
 
-  /** Loads a slot, returning false when it is empty. */
+  /** Loads a slot, returning false when it is empty. Throws a `SaveError` for one it can't read. */
   async loadSlot(slot: string) {
-    const save = await this.saves?.read(slot);
-    if (!save) return false;
-    await this.load(save);
+    const result = await this.saves?.load(slot);
+    if (!result) return false;
+    if (!result.ok) {
+      if (result.error.code === "empty") return false;
+      throw result.error;
+    }
+    await this.load(result.value.data);
     return true;
   }
 
   /** Resumes the most recent save. Returns false when there is none. */
   async continueGame() {
     const latest = await this.saves?.latest();
-    if (!latest?.save) return false;
-    await this.load(latest.save);
-    return true;
+    return latest ? this.loadSlot(latest.slot) : false;
   }
 
-  /** Loads a save object or exported save-file text. Throws if it is invalid or for another game. */
+  /**
+   * Loads a save: a `SaveFile`, or a save file's text as exported from a slot. Throws if it's
+   * invalid, from a newer version, or for another game.
+   */
   async load(input: SaveFile | string) {
-    const save = parseSave(input, this.manifest);
+    let parsed: unknown = input;
+    if (typeof input === "string") parsed = JSON.parse(input) as unknown;
+    if ((parsed as { format?: unknown })?.format === SAVE_FILE_FORMAT) {
+      const opened = openSaveFile(parsed, {
+        gameId: this.manifest.id,
+        version: SAVE_VERSION,
+        parse: (data) => parseSave(data, this.manifest),
+      });
+      if (!opened.ok) throw opened.error;
+      parsed = opened.value.data;
+    }
+    const save = parseSave(parsed, this.manifest);
     const variables = defaultVariables(this.manifest);
     for (const [name, value] of Object.entries(save.variables))
       if (name in variables) variables[name] = value;

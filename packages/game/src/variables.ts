@@ -114,7 +114,7 @@ export interface StateSource<S> {
 
 /**
  * Flat variables over structured game state, for scenes and Ink: each variable reads a value from
- * the state and writes it back, e.g. `lily_bond` ↔ `state.people.lily.bond`. The state stays the
+ * the state and writes it back, e.g. `ana_bond` ↔ `state.people.ana.bond`. The state stays the
  * source of truth; variables are coerced and clamped like declared ones.
  */
 export function projectVariables<S>(

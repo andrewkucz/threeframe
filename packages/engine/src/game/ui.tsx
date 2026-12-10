@@ -1,11 +1,10 @@
 import {
-  parseSave,
-  saveFileName,
-  serializeSave,
+  downloadSaveFile,
+  readSaveFile,
   type GameSession,
   type GameSnapshot,
-  type SaveFile,
-  type SaveSlotInfo,
+  type SaveSlot,
+  type SessionSaveMeta,
 } from "@threeframe/game";
 import { useRef, useState, type ComponentType, type ReactNode } from "react";
 import { useSaveSlots } from "./hooks";
@@ -139,7 +138,7 @@ function Screen({ children, className = "" }: { children: ReactNode; className?:
 export function TitleScreen(props: GameScreenProps) {
   const { session, labels, openMenu } = props;
   const slots = useSaveSlots(session.saves);
-  const hasSave = !!slots?.some((slot) => slot.save);
+  const hasSave = !!slots?.some((slot) => slot.entry);
   const { manifest } = session;
   return (
     <div className="tf-game-screen tf-game-title" role="dialog" aria-label={manifest.title}>
@@ -196,27 +195,24 @@ export function PauseMenu(props: GameScreenProps) {
   );
 }
 
-function download(save: SaveFile) {
-  const url = URL.createObjectURL(new Blob([serializeSave(save)], { type: "application/json" }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = saveFileName(save);
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
 export function SaveLoadPanel(props: GameScreenProps & { mode: "save" | "load" }) {
   const { session, labels, openMenu, mode, snapshot } = props;
   const slots = useSaveSlots(session.saves);
   const [message, setMessage] = useState<string | null>(null);
   const file = useRef<HTMLInputElement>(null);
   const close = () => openMenu(snapshot.phase === "title" ? null : "pause");
-  const load = (save: SaveFile) =>
+  const load = (slot: string) =>
     run(props, async () => {
-      await session.load(save);
+      await session.loadSlot(slot);
       openMenu(null);
     });
-  const slotTitle = (slot: SaveSlotInfo) =>
+  const download = (slot: string) =>
+    run(props, async () => {
+      const file = await session.saves!.exportSlot(slot);
+      if (!file.ok) throw file.error;
+      downloadSaveFile(file.value);
+    });
+  const slotTitle = (slot: SaveSlot<SessionSaveMeta>) =>
     slot.kind === "auto" ? labels.autosave : labels.slot(slot.slot);
   return (
     <Screen className="tf-game-saves">
@@ -228,7 +224,7 @@ export function SaveLoadPanel(props: GameScreenProps & { mode: "save" | "load" }
       </header>
       <ul className="tf-game-slots">
         {(slots ?? []).map((slot) => {
-          const save = slot.save;
+          const save = slot.entry;
           const writable = mode === "save" && slot.kind === "manual";
           return (
             <li key={slot.slot} className={save ? "" : "tf-game-empty"}>
@@ -236,8 +232,8 @@ export function SaveLoadPanel(props: GameScreenProps & { mode: "save" | "load" }
                 <strong>{slotTitle(slot)}</strong>
                 {save ? (
                   <span className="tf-game-muted">
-                    {save.label ?? save.game.title} · {labels.savedAt(new Date(save.savedAt))} ·{" "}
-                    {labels.playtime(save.progress.playtime)}
+                    {save.label ?? session.manifest.title} ·{" "}
+                    {labels.savedAt(new Date(save.savedAt))} · {labels.playtime(save.meta.playtime)}
                   </span>
                 ) : (
                   <span className="tf-game-muted">{labels.emptySlot}</span>
@@ -257,17 +253,22 @@ export function SaveLoadPanel(props: GameScreenProps & { mode: "save" | "load" }
                   </button>
                 )}
                 {mode === "load" && save && (
-                  <button onClick={() => load(save)}>{labels.load}</button>
+                  <button onClick={() => load(slot.slot)}>{labels.load}</button>
                 )}
                 {save && (
-                  <button className="tf-game-quiet" onClick={() => download(save)}>
+                  <button className="tf-game-quiet" onClick={() => download(slot.slot)}>
                     {labels.exportSave}
                   </button>
                 )}
                 {save && slot.kind === "manual" && (
                   <button
                     className="tf-game-quiet"
-                    onClick={() => run(props, () => session.saves!.delete(slot.slot))}
+                    onClick={() =>
+                      run(props, async () => {
+                        const deleted = await session.saves!.delete(slot.slot);
+                        if (!deleted.ok) throw deleted.error;
+                      })
+                    }
                   >
                     {labels.delete}
                   </button>
@@ -292,7 +293,8 @@ export function SaveLoadPanel(props: GameScreenProps & { mode: "save" | "load" }
               event.target.value = "";
               if (!selected) return;
               try {
-                load(parseSave(await selected.text(), session.manifest));
+                await session.load(await readSaveFile(selected));
+                openMenu(null);
               } catch (error) {
                 setMessage(
                   labels.importFailed(error instanceof Error ? error.message : String(error)),
