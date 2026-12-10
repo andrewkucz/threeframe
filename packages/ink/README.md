@@ -47,7 +47,7 @@ Controller methods:
 | `observeVariable(name, callback)`                | Returns an unsubscribe function.                                    |
 | `bindExternal(name, callback, lookaheadSafe?)`   | Bind a host function; returns unbind.                               |
 | `evaluate(name, args?)`                          | Evaluate an Ink function.                                           |
-| `save()` / `restore(save)`                       | Preserve the runtime and currently displayed passage.               |
+| `save()` / `restore(save, { lenient? })`         | Preserve the runtime and currently displayed passage.               |
 | `onCommand` / `isCommand(line)`                  | Handler for `>>>` command lines (see below).                        |
 | `onEvent(callback)` / `subscribe(callback)`      | Events or snapshot subscription, with unsubscribe.                  |
 | `refresh()`                                      | Notify views after direct changes through `.story`.                 |
@@ -55,6 +55,17 @@ Controller methods:
 `advance()` on the final passage acknowledges the end on the following click. Choices on that passage remain available, while `InkDialogue` waits until reveal and pagination finish before exposing them. `getSnapshot()` includes text, speaker, tags, choices, status, history (with the `history` option), lineId, and revision. A `speaker:` tag applies to its passage; untagged lines use the narrator label. Raw tags and choice tags are preserved.
 
 `save()` returns a versioned object containing Ink JSON and display state. The compiled story fingerprint rejects incompatible saves. The controller does not own a renderer's page/reveal state; `NarrativeGame` additionally saves that, while standalone callers can use the dialogue ref's `save()` and `initialPlayback` on remount.
+
+### Saves across story edits
+
+A save records the fingerprint of the story it was made with, and `restore(save)` refuses one from any other version. `restore(save, { lenient: true })` restores what still fits the story as it is now instead, and returns an `InkRestoreReport` of what it kept and dropped (all empty, with `exact: true`, for a save of the same story):
+
+- **Variables** the story still has keep their value if it's still the same type (numbers count as one type); others start at the story's own value. List values lose the items the story no longer has.
+- **Visit counts and turn indices** stay for every knot, stitch and other container the story still has, so `{knot: …}` checks and once-only content keep working.
+- **Each flow's place** is found again: positions carry anchors (a hash of the content before and after them in their container), so a place stays put when its passage is unchanged up to it, follows the content after it when lines were added or removed before it, and a flow waiting at choices keeps them while their targets exist. A flow whose place can't be found ends where it was, keeping its displayed line and transcript; `jump` starts it again. `moved` and `ended` list them.
+- `warnings` has one line per kind of change, for a development warning.
+
+Limits: positions are matched by content, so a passage rewritten both before and after a flow's place ends that flow, and paths without names (choices, gathers) are matched by their place in a knot, so reordering a knot's choices can shift which choice a count belongs to. Saves made before anchors resolve positions by path only. `hasInkPath(story, path)` tells whether a knot or stitch still exists, and `migrateInkState` and `inkStateAnchors` expose the steps for hosts that store Ink state themselves.
 
 `compileInk(source, options?)` dynamically imports the Ink compiler. Pass `{ includes, filename }` to resolve `INCLUDE`s from memory (like ink, every include resolves relative to the main file's folder); `readInkIncludes(source, filename, read)` gathers them transitively. `{ countAllVisits: true }` counts visits to every knot and stitch (ink's `-c`), so `story.state.VisitCountAtPathString(knot)` works for knots the story never reads, such as ones played by jumping to them. An inkjs `CompilerOptions` still works for custom file handlers. `inkAsset(url, { format, source, globals })` loads `.ink` or compiled JSON through a core `FileSource`, including its includes, and `inkSourceAsset(key, source, options?)` compiles inline text; both integrate with the core asset store. The latter keys by both name and source, so source edits do not return stale compiled content.
 
@@ -91,8 +102,9 @@ ada.choose(0); // `~ trust += 1` in Ada's thread is visible to the scene and to 
 ada.getSnapshot().history; // [{ type: "line", id, text, tags, speaker }, { type: "choice", id, index, text, tags }, …]
 ada.jump("ada_day_two"); // the transcript is kept, so one thread holds many conversations
 
-const save = flows.save(); // { version, storyId, ink, flows: { "": …, "chat:ada": …, "chat:ben": … } }
+const save = flows.save(); // { version, storyId, ink, anchors, flows: { "": …, "chat:ada": …, "chat:ben": … } }
 flows.restore(save); // every flow's position, display and transcript, and the variables
+flows.restore(save, { lenient: true }); // a save of an earlier version of the story: what still fits
 ```
 
 - **Controllers.** Each one switches the story to its flow before every step, so flows can be advanced in any order; `onCommand` is set per controller, and a flow waiting on an asynchronous command resumes in its own flow. `flows.subscribe` reports changes to any flow. `remove(name)` discards a named flow; `has(name)` and `names` list the flows with controllers (`DEFAULT_FLOW`, `""`, is the default flow, also its key in saves).

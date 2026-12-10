@@ -9,6 +9,13 @@ import {
   type NarrativeDisplay,
 } from "./controller";
 import { invalidate, restoreDisplay } from "./internal";
+import {
+  exactRestore,
+  inkStateAnchors,
+  migrateInkState,
+  type InkRestoreOptions,
+  type InkRestoreReport,
+} from "./migrate";
 
 /** The default flow's name in `InkFlows`, its saves and `InkControllerOptions.flow`. */
 export const DEFAULT_FLOW = "";
@@ -29,6 +36,8 @@ export interface InkFlowsSave {
   storyId: string;
   /** The whole Ink state: every flow's position, and the shared variables. */
   ink: string;
+  /** Where each flow's position stood in its passage, for lenient restores (`NarrativeSave`). */
+  anchors?: Record<string, string>;
   /** Each flow's display and transcript, by flow name (`""` is the default flow). */
   flows: Record<string, { display: NarrativeDisplay; history?: readonly HistoryEntry[] }>;
 }
@@ -110,18 +119,32 @@ export class InkFlows {
         ...(history.length > 0 && { history }),
       };
     }
-    return { version: 1, storyId: this.storyId, ink: this.story.state.ToJson(), flows };
+    const ink = this.story.state.ToJson();
+    return {
+      version: 1,
+      storyId: this.storyId,
+      ink,
+      anchors: inkStateAnchors(this.story, ink),
+      flows,
+    };
   }
 
   /**
    * Restores every flow: the Ink state, then each saved flow's display and transcript (creating
    * controllers as needed). Controllers missing from the save start over as idle. Throws without
-   * changing anything if the save is invalid or belongs to another story.
+   * changing anything if the save is invalid, or belongs to another story.
+   *
+   * With `lenient`, a save of an earlier version of the story restores what still fits instead:
+   * variables, visit counts and every flow whose place can still be found. A flow whose place is
+   * gone ends where it was, keeping its last line and transcript. Returns what was kept and
+   * dropped, so a game can warn in development.
    */
-  restore(save: InkFlowsSave) {
+  restore(save: InkFlowsSave, options: InkRestoreOptions = {}): InkRestoreReport {
+    const migrate = !!options.lenient && save?.storyId !== this.storyId;
     if (
       save?.version !== 1 ||
-      save.storyId !== this.storyId ||
+      typeof save.storyId !== "string" ||
+      (save.storyId !== this.storyId && !migrate) ||
       typeof save.ink !== "string" ||
       typeof save.flows !== "object" ||
       save.flows === null ||
@@ -130,8 +153,13 @@ export class InkFlows {
       throw new Error("This save is invalid or belongs to a different story.");
     for (const controller of this.controllers.values()) controller[invalidate]();
     const previous = this.story.state.ToJson();
+    let report = exactRestore();
     try {
-      this.story.state.LoadJson(save.ink);
+      if (migrate) {
+        const migrated = migrateInkState(this.story, save.ink, save.anchors);
+        report = migrated.report;
+        this.story.state.LoadJson(migrated.json);
+      } else this.story.state.LoadJson(save.ink);
     } catch (error) {
       this.story.state.LoadJson(previous);
       throw error;
@@ -144,11 +172,16 @@ export class InkFlows {
     const waiting: (() => void)[] = [];
     for (const [name, controller] of this.controllers) {
       const saved = save.flows[name];
-      const display = saved?.display ?? idle;
+      const display = !saved
+        ? idle
+        : report.ended.includes(name)
+          ? { ...saved.display, status: "ended" as const }
+          : saved.display;
       if (display.status === "waiting")
         waiting.push(() => controller[restoreDisplay](display, saved?.history));
       else controller[restoreDisplay](display, saved?.history);
     }
     waiting.forEach((resume) => resume());
+    return report;
   }
 }

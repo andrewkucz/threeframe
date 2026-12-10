@@ -1,5 +1,13 @@
 import { Story } from "inkjs";
+import { fingerprint } from "./fingerprint";
 import { invalidate, restoreDisplay } from "./internal";
+import {
+  exactRestore,
+  inkStateAnchors,
+  migrateInkState,
+  type InkRestoreOptions,
+  type InkRestoreReport,
+} from "./migrate";
 
 export type CompiledStory = string | Record<string, unknown>;
 export interface NarrativeChoice {
@@ -83,6 +91,11 @@ export interface NarrativeSave {
   storyId: string;
   /** The whole Ink state: every flow of the story, and its variables. */
   ink: string;
+  /**
+   * Where each story position stood in its passage, so a lenient restore into an edited story can
+   * tell whether it still points at the same content, and find it again if that moved.
+   */
+  anchors?: Record<string, string>;
   display: NarrativeDisplay;
   /** The transcript, when the controller keeps one. */
   history?: readonly HistoryEntry[];
@@ -92,11 +105,7 @@ export interface NarrativeSave {
 const INK_DEFAULT_FLOW = "DEFAULT_FLOW";
 const STATUSES = ["idle", "playing", "choice", "waiting", "ended"];
 
-export function fingerprint(value: string) {
-  let hash = 2166136261;
-  for (let i = 0; i < value.length; i++) hash = Math.imul(hash ^ value.charCodeAt(i), 16777619);
-  return (hash >>> 0).toString(36);
-}
+export { fingerprint };
 
 const isStory = (value: unknown): value is Story =>
   value instanceof Story ||
@@ -414,10 +423,12 @@ export class InkController {
    */
   save = (): NarrativeSave => {
     this.enter();
+    const ink = this.story.state.ToJson();
     return {
       version: 1,
       storyId: this.storyId,
-      ink: this.story.state.ToJson(),
+      ink,
+      anchors: inkStateAnchors(this.story, ink),
       display: {
         text: this.snapshot.text,
         tags: [...this.snapshot.tags],
@@ -428,10 +439,18 @@ export class InkController {
     };
   };
 
-  restore = (save: NarrativeSave) => {
+  /**
+   * Restores a save: the Ink state of every flow, and this controller's display and transcript.
+   * Throws without changing anything if the save is invalid, or belongs to another story; with
+   * `lenient`, a save of an earlier version of the story restores what still fits instead (see
+   * `InkRestoreOptions`). Returns what was kept and dropped.
+   */
+  restore = (save: NarrativeSave, options: InkRestoreOptions = {}): InkRestoreReport => {
+    const migrate = !!options.lenient && save?.storyId !== this.storyId;
     if (
       save?.version !== 1 ||
-      save.storyId !== this.storyId ||
+      typeof save.storyId !== "string" ||
+      (save.storyId !== this.storyId && !migrate) ||
       typeof save.ink !== "string" ||
       !validateDisplay(save.display, save.history)
     ) {
@@ -439,13 +458,20 @@ export class InkController {
     }
     this.generation++;
     const previous = this.story.state.ToJson();
+    let report = exactRestore();
     try {
-      this.story.state.LoadJson(save.ink);
+      if (migrate) {
+        const migrated = migrateInkState(this.story, save.ink, save.anchors);
+        report = migrated.report;
+        this.story.state.LoadJson(migrated.json);
+      } else this.story.state.LoadJson(save.ink);
     } catch (error) {
       this.story.state.LoadJson(previous);
       throw error;
     }
-    this[restoreDisplay](save.display, save.history);
+    const ended = report.ended.includes(this.flow);
+    this[restoreDisplay](ended ? { ...save.display, status: "ended" } : save.display, save.history);
+    return report;
   };
 
   /** @internal Stops pending command continuations, e.g. before the story's state is replaced. */
