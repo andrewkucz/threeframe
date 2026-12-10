@@ -20,6 +20,12 @@ export interface InkCompileOptions {
   includes?: Readonly<Record<string, string>>;
   /** Path of the main file, for resolving relative `INCLUDE`s. Defaults to the root. */
   filename?: string;
+  /**
+   * Count visits to every knot and stitch (ink's `-c` flag). By default ink counts only the ones
+   * the story reads, so a host asking `story.state.VisitCountAtPathString(knot)` about any other
+   * gets 0, even after playing it.
+   */
+  countAllVisits?: boolean;
 }
 
 /** Compiler loads only when raw .ink is used. Production can use compiled JSON. */
@@ -30,10 +36,10 @@ export async function compileInk(
   const { Compiler, CompilerOptions: Options } = await import("inkjs/full");
   const resolved = toCompileOptions(options);
   let compilerOptions = resolved.compiler;
-  if (resolved.includes && !compilerOptions?.fileHandler) {
-    const files = resolved.includes;
+  const files = compilerOptions?.fileHandler ? undefined : resolved.includes;
+  if (files || resolved.countAllVisits !== undefined) {
     const base = dirname(resolved.filename ?? "");
-    const handler = {
+    const handler = files && {
       ResolveInkFilename: (filename: string) => joinPath(base, filename),
       LoadInkFileContents: (filename: string) => {
         const contents = files[filename];
@@ -45,9 +51,9 @@ export async function compileInk(
     compilerOptions = new Options(
       resolved.filename ?? given?.sourceFilename ?? null,
       given?.pluginNames ?? [],
-      given?.countAllVisits ?? false,
+      resolved.countAllVisits ?? given?.countAllVisits ?? false,
       given?.errorHandler ?? null,
-      handler,
+      handler ?? given?.fileHandler ?? null,
     );
   }
   const compiler = new Compiler(source, compilerOptions);
@@ -64,7 +70,11 @@ export async function compileInk(
 
 function toCompileOptions(options: CompilerOptions | InkCompileOptions | undefined) {
   if (!options) return {} as InkCompileOptions;
-  return "compiler" in options || "includes" in options || "filename" in options
+  // An inkjs `CompilerOptions` has `countAllVisits` too, but always `pluginNames`.
+  return "compiler" in options ||
+    "includes" in options ||
+    "filename" in options ||
+    ("countAllVisits" in options && !("pluginNames" in options))
     ? (options as InkCompileOptions)
     : { compiler: options as CompilerOptions };
 }

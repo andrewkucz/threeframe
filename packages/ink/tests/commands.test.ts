@@ -107,4 +107,16 @@ describe("compiler helpers", () => {
     controller.start();
     expect(controller.getSnapshot().text).toBe("One 5.");
   });
+
+  it("counts visits to every knot with countAllVisits, also ones played by jumping to them", async () => {
+    const source = "-> DONE\n=== intro ===\nHello.\n-> DONE\n";
+    const visits = async (options?: { countAllVisits: boolean }) => {
+      const controller = new InkController(await compileInk(source, options));
+      controller.jump("intro");
+      expect(controller.getSnapshot().text).toBe("Hello.");
+      return controller.story.state.VisitCountAtPathString("intro");
+    };
+    expect(await visits()).toBe(0);
+    expect(await visits({ countAllVisits: true })).toBe(1);
+  });
 });
