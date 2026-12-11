@@ -2,7 +2,12 @@ import { InkController, compileInk, declareInkGlobals } from "@threeframe/ink";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { Calendar } from "../src/calendar";
 import type { StageWorld } from "../src/manifest";
-import { SceneRunner, type CurtainState, type RunnerEvent } from "../src/runner";
+import {
+  DEFAULT_TRANSITION,
+  SceneRunner,
+  type CurtainState,
+  type RunnerEvent,
+} from "../src/runner";
 import { sceneStage } from "../src/stage";
 import {
   bindVariables,
@@ -207,6 +212,7 @@ describe("SceneRunner transitions", () => {
       color: "#000000",
       duration: 0.5,
       caption: "The yard · Morning",
+      hold: 0.2,
     });
     // Nothing changes on screen while the curtain closes.
     expect(runner.getSnapshot().scene).toBeNull();
@@ -348,6 +354,21 @@ describe("SceneRunner transitions", () => {
       curtain: null,
       stage: { backdrop: { id: "yard" } },
     });
+    runner.setSkipping(false);
+    // A renderer holding a curtain for its caption is told to let go as skipping starts: its
+    // hold is 0, and it opens once the renderer has.
+    let release = () => {};
+    void runner.transition(() => {}, { hold: 1, caption: "Later" });
+    await vi.advanceTimersByTimeAsync(DEFAULT_TRANSITION.out * 1000);
+    expect(runner.getSnapshot().curtain).toMatchObject({ phase: "closed", hold: 1 });
+    runner.holdCurtain(new Promise<void>((resolve) => (release = resolve)));
+    runner.setSkipping(true);
+    expect(runner.getSnapshot().curtain).toMatchObject({ phase: "closed", hold: 0 });
+    await vi.advanceTimersByTimeAsync(5);
+    expect(runner.getSnapshot().curtain?.phase).toBe("closed");
+    release();
+    await vi.advanceTimersByTimeAsync(5);
+    expect(runner.getSnapshot().curtain).toBeNull();
     runner.setSkipping(false);
     // Disposed midway, it stops where it is.
     void runner.transition(() => {

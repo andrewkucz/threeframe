@@ -103,6 +103,12 @@ export interface CurtainState {
   /** When this phase began, in ms on `performance.now()`'s clock, so a renderer fades in step. */
   since: number;
   caption: string | null;
+  /**
+   * Seconds the screen stays covered once it's closed (`SceneTransition.hold`); 0 while skipping.
+   * A renderer can hold it longer with `holdCurtain`: `SceneCurtain` keeps it covered until its
+   * caption has been on screen that long, so a page that stalls as it loads doesn't eat it.
+   */
+  hold: number;
 }
 
 /** A scene that's over but still on screen until a transition covers it (`RunnerSnapshot.leaving`). */
@@ -941,6 +947,7 @@ export class SceneRunner {
             duration: 0,
             since: now(),
             caption: given.caption ?? null,
+            hold: given.hold ?? DEFAULT_TRANSITION.hold,
           },
           timing: {
             out: given.out ?? DEFAULT_TRANSITION.out,
@@ -965,6 +972,7 @@ export class SceneRunner {
           ...run.state,
           color: given.color ?? run.state.color,
           caption: given.caption ?? run.state.caption,
+          hold: run.timing.hold,
         };
       }
       run.waiting.push(resolve);
@@ -983,7 +991,9 @@ export class SceneRunner {
   }
 
   private publishCurtain(run: CurtainRun, value: Partial<RunnerSnapshot> = {}) {
-    if (this.curtain === run) this.update({ curtain: run.state, ...value });
+    if (this.curtain !== run) return;
+    const curtain = this.skipping ? { ...run.state, hold: 0 } : run.state;
+    this.update({ curtain, ...value });
   }
 
   private curtainTimer(run: CurtainRun, seconds: number, next: () => void) {
@@ -1084,7 +1094,10 @@ export class SceneRunner {
     if (!skipping) return;
     for (const wait of this.waits) this.resolveWait(wait);
     const run = this.curtain;
-    if (run?.next) this.curtainTimer(run, 0, run.next);
+    if (!run) return;
+    // A renderer holding it for its caption lets go once the hold is 0.
+    this.publishCurtain(run);
+    if (run.next) this.curtainTimer(run, 0, run.next);
   }
 
   // Saves -----------------------------------------------------------------------------------------

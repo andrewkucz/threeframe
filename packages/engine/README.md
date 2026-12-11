@@ -105,7 +105,7 @@ Sprites and image backdrops load through `store` from `source` (plain URLs by de
 
 The player draws the runner's [transitions](../game/README.md#transitions). While a curtain is up the dialogue box is hidden (so a new scene's first line types once it's visible), a custom scene gets `scene.paused`, and a scene that just ended keeps drawing, frozen, until the curtain covers it. Once the screen is covered, the player keeps it covered until the new stage's backdrop and visible sprites have loaded through `store`, for up to 6 s.
 
-`SceneCurtain` is the curtain itself: a DOM layer that fills its parent, fades in step with the runner, shows the caption while covered, and takes pointer events while it's up. `ScenePlayer` renders one over its canvas. To cover your own DOM too, such as a HUD or a phone in `StageLayer`s, pass `curtain={false}` and render `SceneCurtain` after them:
+`SceneCurtain` is the curtain itself: a DOM layer that fills its parent, fades in step with the runner, shows the caption while covered, and takes pointer events while it's up. The caption fades in and stays for the transition's `hold` on its time on screen, frame by frame, and the curtain stays covered until it has (`holdCurtain`). So a page that stalls while it loads, as it often does on the first scene, doesn't eat the caption or freeze it half faded in. `ScenePlayer` renders one over its canvas. To cover your own DOM too, such as a HUD or a phone in `StageLayer`s, pass `curtain={false}` and render `SceneCurtain` after them:
 
 ```tsx
 <StageFrame width={1280} height={720}>
@@ -116,7 +116,7 @@ The player draws the runner's [transitions](../game/README.md#transitions). Whil
 </StageFrame>
 ```
 
-It takes `className` and `style`, and `captionClassName` (which drops the default caption look) and `captionStyle`. The curtain doesn't block keys: check `runner.getSnapshot().curtain` in your handlers. `GamePlayer` puts it over its stage and HUD and under its menus, and ignores play keys while it's up.
+It takes `className` and `style`, and `captionClassName` (which drops the default caption look) and `captionStyle`. `renderCaption` draws the caption's text as you like, inside the caption element, which still fades it: `renderCaption={(text) => <Title text={text} />}` can split a place from a time and style each part. The curtain doesn't block keys: check `runner.getSnapshot().curtain` in your handlers. `GamePlayer` puts it over its stage and HUD and under its menus, and ignores play keys while it's up.
 
 ## GameDefinition
 

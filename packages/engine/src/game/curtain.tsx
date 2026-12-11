@@ -5,6 +5,7 @@ import {
   useRef,
   useSyncExternalStore,
   type CSSProperties,
+  type ReactNode,
 } from "react";
 import { Tween, clock } from "./tween";
 
@@ -13,6 +14,27 @@ import { Tween, clock } from "./tween";
  * to open (ahead of the curtain, so it's gone before what's under it shows), in seconds.
  */
 const CAPTION_FADE = 0.25;
+/**
+ * The most a frame counts toward a caption's time on screen, in seconds: a frame that stalls, as
+ * a page still loading does, shows nobody anything new, so it counts no more than this.
+ */
+const MAX_FRAME_STEP = 0.05;
+
+/**
+ * Time on screen, frame by frame: `tick(now)` adds the time since the last frame, at most
+ * `MAX_FRAME_STEP` for one frame, and returns the total. Times in seconds.
+ */
+export function screenTime() {
+  let seen = 0;
+  let last: number | null = null;
+  return {
+    tick(now: number) {
+      if (last !== null) seen += Math.min(MAX_FRAME_STEP, Math.max(0, now - last));
+      last = now;
+      return seen;
+    },
+  };
+}
 
 /**
  * The curtain's opacity over time: a tween that each phase retargets from the time the runner
@@ -32,6 +54,11 @@ export interface SceneCurtainProps {
   /** Styles the caption yourself: with a class, it has none of its default look. */
   captionClassName?: string;
   captionStyle?: CSSProperties;
+  /**
+   * Draws the caption's text yourself, inside the caption element (which still fades it): to set
+   * parts of it apart, such as a place over a time. Defaults to the text as it is.
+   */
+  renderCaption?: (caption: string) => ReactNode;
 }
 
 const LAYER: CSSProperties = {
@@ -54,7 +81,10 @@ const CAPTION: CSSProperties = {
 /**
  * Draws the runner's curtain (`SceneRunner.transition`): a layer of the transition's color that
  * fades over everything drawn before it, takes the pointer while it's up, and shows the
- * transition's caption while the screen is covered. `ScenePlayer` draws one over the stage, the
+ * transition's caption while the screen is covered. The caption fades in and stays for the hold
+ * (`CurtainState.hold`) on its time on screen, not the clock's: the curtain stays closed until it
+ * has (`holdCurtain`), so a frame that stalls as the page loads doesn't eat it, or show it half
+ * faded in. `ScenePlayer` draws one over the stage, the
  * dialogue and a custom scene's overlay; to put your own DOM under it too, give the player
  * `curtain={false}` and place this after your layers. Keys are yours to hold back while
  * `snapshot.curtain` is set.
@@ -65,6 +95,7 @@ export function SceneCurtain({
   style,
   captionClassName,
   captionStyle,
+  renderCaption,
 }: SceneCurtainProps) {
   const curtain = useSyncExternalStore(
     runner.subscribe,
@@ -74,31 +105,62 @@ export function SceneCurtain({
   const layer = useRef<HTMLDivElement>(null);
   const caption = useRef<HTMLDivElement>(null);
   const tween = useRef<Tween | null>(null);
-  const captionTimes = useRef({ in: 0, out: Infinity });
+  /**
+   * The caption's time on screen (`shown`, from `seen`), which fades it in and, past `needed`,
+   * lets the curtain open (`release`); and when it started fading out (`out`), on the clock.
+   */
+  const captionTime = useRef({
+    seen: screenTime(),
+    shown: 0,
+    needed: 0,
+    out: Infinity,
+    release: null as (() => void) | null,
+  });
   const up = !!curtain;
 
   const paint = () => {
     const now = clock();
     if (layer.current && tween.current) layer.current.style.opacity = String(tween.current.at(now));
+    const time = captionTime.current;
     if (caption.current) {
       const fade = (t: number) => Math.min(1, Math.max(0, t / CAPTION_FADE));
-      const times = captionTimes.current;
-      caption.current.style.opacity = String(fade(now - times.in) * (1 - fade(now - times.out)));
+      if (time.out === Infinity) time.shown = time.seen.tick(now);
+      caption.current.style.opacity = String(fade(time.shown) * (1 - fade(now - time.out)));
     }
+    if (time.release && time.shown >= time.needed) letGo();
+  };
+  const letGo = () => {
+    const time = captionTime.current;
+    time.release?.();
+    time.release = null;
   };
 
-  // Each phase retargets the fade from when the runner began it.
+  // Each phase retargets the fade from when the runner began it. Covered with a caption, the
+  // caption's time starts, and the curtain holds for it.
   useLayoutEffect(() => {
     if (!curtain) {
       tween.current = null;
+      letGo();
       return;
     }
     tween.current = curtainTween(tween.current, curtain);
-    if (curtain.phase === "closed")
-      captionTimes.current = { in: curtain.since / 1000, out: Infinity };
-    if (curtain.phase === "opening") captionTimes.current.out = curtain.since / 1000;
+    const time = captionTime.current;
+    if (curtain.phase === "closed") {
+      letGo();
+      Object.assign(time, { seen: screenTime(), shown: 0, out: Infinity });
+      if (curtain.caption && curtain.hold > 0) {
+        time.needed = CAPTION_FADE + curtain.hold;
+        runner.holdCurtain(new Promise<void>((resolve) => (time.release = resolve)));
+      }
+    }
+    if (curtain.phase === "opening") {
+      letGo();
+      time.out = curtain.since / 1000;
+    }
     paint();
-  }, [curtain?.id, curtain?.phase, curtain?.since]);
+  }, [curtain?.id, curtain?.phase, curtain?.since, curtain?.caption, curtain?.hold]);
+  // Never left holding the curtain.
+  useEffect(() => letGo, []);
 
   useEffect(() => {
     if (!up) return;
@@ -112,7 +174,7 @@ export function SceneCurtain({
   }, [up]);
 
   if (!curtain) return null;
-  const showCaption = !!curtain.caption && curtain.phase !== "closing";
+  const text = curtain.phase === "closing" ? null : curtain.caption;
   return (
     <div
       ref={layer}
@@ -120,14 +182,14 @@ export function SceneCurtain({
       style={{ ...LAYER, background: curtain.color, ...style }}
       data-phase={curtain.phase}
     >
-      {showCaption && (
+      {text && (
         <div
           ref={caption}
           className={["tf-scene-curtain-caption", captionClassName].filter(Boolean).join(" ")}
           style={{ ...(captionClassName ? undefined : CAPTION), opacity: 0, ...captionStyle }}
           role="status"
         >
-          {curtain.caption}
+          {renderCaption ? renderCaption(text) : text}
         </div>
       )}
     </div>

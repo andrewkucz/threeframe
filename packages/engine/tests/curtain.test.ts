@@ -1,14 +1,27 @@
-import type { CurtainState } from "@threeframe/game";
+import type { CurtainState, SceneRunner } from "@threeframe/game";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vite-plus/test";
-import { curtainTween } from "../src/game/curtain";
+import {
+  SceneCurtain,
+  curtainTween,
+  screenTime,
+  type SceneCurtainProps,
+} from "../src/game/curtain";
 
-const curtain = (phase: CurtainState["phase"], since: number, duration: number): CurtainState => ({
+const curtain = (
+  phase: CurtainState["phase"],
+  since: number,
+  duration: number,
+  caption: string | null = null,
+): CurtainState => ({
   id: 1,
   phase,
   color: "#000000",
   duration,
   since,
-  caption: null,
+  caption,
+  hold: 0.2,
 });
 
 describe("curtainTween", () => {
@@ -34,5 +47,48 @@ describe("curtainTween", () => {
     tween = curtainTween(tween, curtain("closing", 1000, 0.5));
     expect(tween.at(1)).toBeCloseTo(halfOpen);
     expect(tween.at(1.5)).toBe(1);
+  });
+});
+
+/** The curtain's markup, over a runner that only has a curtain. */
+const markup = (state: CurtainState, props: Partial<SceneCurtainProps> = {}) => {
+  const runner = {
+    subscribe: () => () => {},
+    getSnapshot: () => ({ curtain: state }),
+  } as unknown as SceneRunner;
+  return renderToStaticMarkup(createElement(SceneCurtain, { runner, ...props }));
+};
+
+describe("SceneCurtain's caption", () => {
+  it("shows the caption's text while the screen is covered", () => {
+    expect(markup(curtain("closed", 0, 0, "Library · Noon"))).toContain(">Library · Noon</div>");
+  });
+
+  it("draws it with renderCaption, inside the caption element", () => {
+    const html = markup(curtain("closed", 0, 0, "Library · Noon"), {
+      captionClassName: "caption",
+      renderCaption: (text) =>
+        text.split(" · ").map((part) => createElement("span", { key: part }, part)),
+    });
+    expect(html).toContain('class="tf-scene-curtain-caption caption"');
+    expect(html).toContain("<span>Library</span><span>Noon</span>");
+  });
+
+  it("has no caption while it's still falling", () => {
+    const html = markup(curtain("closing", 0, 0.5, "Library · Noon"), {
+      renderCaption: (text) => createElement("b", null, text),
+    });
+    expect(html).not.toContain("Library");
+  });
+});
+
+describe("screenTime", () => {
+  it("counts the time between frames, but no more than a twentieth of a second for one that stalls", () => {
+    const time = screenTime();
+    expect(time.tick(10)).toBe(0);
+    expect(time.tick(10.02)).toBeCloseTo(0.02);
+    // A two-second stall, as a page loads: it counts as one slow frame.
+    expect(time.tick(12.02)).toBeCloseTo(0.07);
+    expect(time.tick(12.04)).toBeCloseTo(0.09);
   });
 });
