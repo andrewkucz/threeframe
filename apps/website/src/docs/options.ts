@@ -1326,6 +1326,12 @@ export const dialogueReference: PropDoc[] = [
     description: "A click during printing reveals this page, not the next one.",
   },
   {
+    name: "clickAnywhere",
+    type: "boolean",
+    defaultValue: "false",
+    description: "A click anywhere on the canvas advances, not only one on the box.",
+  },
+  {
     name: "paused",
     type: "boolean",
     defaultValue: "false",

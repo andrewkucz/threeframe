@@ -85,6 +85,11 @@ export interface DialogueBoxProps {
   allowFastSkip?: boolean;
   paused?: boolean;
   initialPlayback?: DialoguePlayback;
+  /**
+   * A click anywhere on the canvas advances, not only one on the box. Choices still need their own
+   * click. An interactive object in front keeps its clicks by stopping their propagation.
+   */
+  clickAnywhere?: boolean;
 
   /* Geometry */
   position?: readonly [x: number, y: number, z: number];
@@ -113,6 +118,11 @@ export interface DialogueBoxProps {
 const NO_CHOICES: readonly NarrativeChoice[] = [];
 const DEFAULT_POSITION = [0, -220, 100] as const;
 const DEFAULT_PADDING: DialoguePadding = [24, 30];
+/**
+ * The plane that takes `clickAnywhere`'s clicks, in scene units: larger than any view, and behind
+ * everything else in it, so whatever is in front gets a click first.
+ */
+const CLICK_PLANE = { size: 100_000, z: -10_000 } as const;
 
 let measureContext: CanvasRenderingContext2D | null = null;
 function applyText(context: CanvasRenderingContext2D, style: ResolvedText) {
@@ -270,6 +280,7 @@ const DialogueRenderer = forwardRef<DialogueHandle, Omit<DialogueBoxProps, "pres
       allowFastSkip = true,
       paused = false,
       initialPlayback,
+      clickAnywhere = false,
       position = DEFAULT_POSITION,
       width = 1120,
       height = 210,
@@ -632,6 +643,12 @@ const DialogueRenderer = forwardRef<DialogueHandle, Omit<DialogueBoxProps, "pres
 
     return (
       <group position={position as [number, number, number]}>
+        {clickAnywhere && (
+          // Never drawn, but still hit: raycasts don't look at `visible`.
+          <mesh visible={false} position={[0, 0, CLICK_PLANE.z]} onClick={advance}>
+            <planeGeometry args={[CLICK_PLANE.size, CLICK_PLANE.size]} />
+          </mesh>
+        )}
         <CanvasPanel
           width={panelWidth}
           height={panelHeight}

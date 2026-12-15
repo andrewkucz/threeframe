@@ -44,7 +44,8 @@ export interface ScenePlayerProps {
   store: AssetStore;
   /**
    * Dialogue presentation over a layout scaled to the design size. Speakers default to the world's
-   * character names and colors.
+   * character names and colors. A click anywhere on the stage advances a story scene's lines
+   * (`clickAnywhere`); in a custom scene, whose own objects take clicks, only one on the box does.
    */
   dialogue?: SceneDialogueOptions;
   /** Hides the dialogue box, e.g. while the host shows its own UI over the stage. */
@@ -109,6 +110,7 @@ export function ScenePlayer({
   const actors = providedActors ?? ownActors;
   const { world } = runner;
   const { width, height } = stageSize(world);
+  const clickAnywhere = !snapshot.custom;
 
   const speakers = useMemo(() => {
     const result: Record<string, SpeakerStyle> = {};
@@ -124,12 +126,13 @@ export function ScenePlayer({
         height: height * 0.292,
         padding: (width * 28) / 1280,
         position: [0, -height * 0.306, 100],
+        clickAnywhere,
       },
       resolveDialoguePreset(preset) as SceneDialogueOptions,
       { speakers },
       own,
     );
-  }, [dialogue, speakers, width, height]);
+  }, [dialogue, speakers, width, height, clickAnywhere]);
 
   const { controller, scene } = snapshot;
   const live = scene && !hideCustom ? snapshot.custom : null;

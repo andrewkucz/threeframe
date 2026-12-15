@@ -190,6 +190,7 @@ Props are organized in four layers. Each layer only overrides what you set, so p
 | `speed`           | 36 reveal units/second; 0 means instant                                      |
 | `allowFastSkip`   | true; click during reveal shows this page, not the next one                  |
 | `paused`          | false; pauses printing and ignores player actions                            |
+| `clickAnywhere`   | false; a click anywhere on the canvas advances, not only on the box          |
 | `initialPlayback` | Page and UTF-16 reveal offset when the component mounts                      |
 | `position`        | `[0, -220, 100]`; panel center. Its Y also picks the `auto` choice placement |
 | `width`, `height` | 1120, 210 design units                                                       |
@@ -256,5 +257,7 @@ Choices always read top to bottom regardless of placement.
 Long passages wrap by measured font width and split into pages without discarding trailing text. Long unbroken words split at grapheme boundaries. Blank paragraphs are preserved. Changing size, padding, or any body font metric restarts the current passage at its first page so reflow cannot silently skip text. The body area is what remains after padding, an `inside` nameplate row, and the footer row. Keep enough room around a panel for choices; extremely long individual choice labels may need a taller layout or a custom renderer. The player also exposes all choices as accessible DOM buttons.
 
 The pure helpers behind the component (`resolveDialogueStyle`, `layoutPanel`, `layoutChoiceMenu`, `resolvePadding`) are exported for custom renderers that want the same cascade and layout.
+
+With `clickAnywhere`, a click that lands on nothing in front of the box advances it, as a click on the box does: it shows the rest of a page that's still printing, then goes on. Choices still take their own click. An interactive object elsewhere on the canvas keeps its clicks to itself with `event.stopPropagation()`.
 
 The ref supports `advance`, `skip`, `choose`, and `save`. Skip still respects `allowFastSkip` and `paused`. Standalone `DialogueBox` does not announce text to assistive technology or capture global keyboard events; provide host controls or use `NarrativeGame`.

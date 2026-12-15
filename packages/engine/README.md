@@ -99,7 +99,7 @@ const actors = new StageActors(); // live sprites, e.g. for bone anchors over ch
 </AssetProvider>;
 ```
 
-Sprites and image backdrops load through `store` from `source` (plain URLs by default); share the host's store so assets it preloaded with `stageAssets(world, source)` are reused. `dialogue` takes `InkDialogue` options over a layout scaled to the world's design size, with speakers from its characters. `hideDialogue`, `paused`, `ready` (draws only the background until true), `effects`, `dialogueRef` (for keyboard input), `hideCustom`, `curtain`, `onSceneError`, `onError` and `onWarning` complete it. `GamePlayer` is a `ScenePlayer` of `session.runner` plus menus.
+Sprites and image backdrops load through `store` from `source` (plain URLs by default); share the host's store so assets it preloaded with `stageAssets(world, source)` are reused. `dialogue` takes `InkDialogue` options over a layout scaled to the world's design size, with speakers from its characters. In a story scene a click anywhere on the stage advances (`clickAnywhere`, on by default here; pass `false` for the box alone); in a custom scene, whose own objects take clicks, only one on the box does. `hideDialogue`, `paused`, `ready` (draws only the background until true), `effects`, `dialogueRef` (for keyboard input), `hideCustom`, `curtain`, `onSceneError`, `onError` and `onWarning` complete it. `GamePlayer` is a `ScenePlayer` of `session.runner` plus menus.
 
 ### Transitions
 
