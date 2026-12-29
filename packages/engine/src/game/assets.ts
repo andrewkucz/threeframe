@@ -1,7 +1,52 @@
 import { sourceKey, textureAsset, type Asset, type FileSource } from "@threeframe/core";
-import { spriteView, type GamePackage, type StageWorld } from "@threeframe/game";
-import { spineAsset, type SpineAsset } from "@threeframe/spine";
+import {
+  spriteView,
+  type GamePackage,
+  type SpriteDefinition,
+  type StageWorld,
+} from "@threeframe/game";
+import { spineAsset, type SpineAppearance, type SpineAsset } from "@threeframe/spine";
 import type { Texture } from "three";
+
+/** The look a sprite's assets start with, and where its files are read from. */
+export interface SpriteAssetOptions extends SpineAppearance {
+  source?: FileSource;
+}
+
+/** The Spine asset that draws a sprite in one of its views (the first, or the sprite itself). */
+export function spriteAsset(
+  sprite: SpriteDefinition,
+  options: SpriteAssetOptions = {},
+  view?: string,
+): SpineAsset {
+  const { skeleton, atlas } = spriteView(sprite, view);
+  return spineAsset({ ...sprite, ...options, skeleton, atlas });
+}
+
+/** One view of a sprite, ready to draw with a `SpineSprite`. */
+export interface SpriteViewAsset {
+  name: string;
+  asset: SpineAsset;
+  /** Mirror the sprite in this view (`flipX`). */
+  flip: boolean;
+}
+
+/**
+ * Every view of a sprite, in the order it turns. Views that mirror each other share an asset. For
+ * drawing a manifest's sprite outside its stage: a character viewer, a dress-up screen.
+ */
+export function spriteViewAssets(
+  sprite: SpriteDefinition,
+  options: SpriteAssetOptions = {},
+): SpriteViewAsset[] {
+  const assets = new Map<string, SpineAsset>();
+  return (sprite.views ?? []).map(({ name }) => {
+    const { skeleton, atlas, flip } = spriteView(sprite, name);
+    const key = `${skeleton}\n${atlas}`;
+    if (!assets.has(key)) assets.set(key, spriteAsset(sprite, options, name));
+    return { name, asset: assets.get(key)!, flip };
+  });
+}
 
 /** Render assets for a world's characters and backdrops, created once per world and file source. */
 export interface GameAssets {
@@ -32,15 +77,16 @@ export function stageAssets(world: StageWorld, source?: FileSource): GameAssets 
         sprites.set(
           key,
           character?.sprite && shown
-            ? spineAsset({
-                ...character.sprite,
-                skeleton: shown.skeleton,
-                atlas: shown.atlas,
-                source,
-                skin: character.skin,
-                attachments: character.attachments,
-                colors: character.colors,
-              })
+            ? spriteAsset(
+                character.sprite,
+                {
+                  source,
+                  skin: character.skin,
+                  attachments: character.attachments,
+                  colors: character.colors,
+                },
+                view,
+              )
             : null,
         );
       }
