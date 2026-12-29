@@ -1071,8 +1071,7 @@ input[type="color"]::-webkit-color-swatch {
   font: 11px/1.8 var(--mono);
   color: #425939;
 }
-.editor-footer,
-.state-row {
+.editor-footer {
   display: flex;
   align-items: center;
   justify-content: space-between;

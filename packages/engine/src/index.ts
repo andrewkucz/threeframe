@@ -1,5 +1,3 @@
-export * from "./stage";
-export * from "./NarrativeGame";
 export * from "./game/assets";
 export * from "./game/tween";
 export * from "./game/weather";

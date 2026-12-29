@@ -55,7 +55,7 @@ Controller methods:
 
 `advance()` on the final passage acknowledges the end on the following click. Choices on that passage remain available, while `InkDialogue` waits until reveal and pagination finish before exposing them. `getSnapshot()` includes text, speaker, tags, choices, status, history (with the `history` option), pending (a line held back by `pace`, see Parallel conversations), lineId, and revision. A `speaker:` tag applies to its passage; untagged lines use the narrator label. Raw tags and choice tags are preserved.
 
-`save()` returns a versioned object containing Ink JSON and display state. The compiled story fingerprint rejects incompatible saves. The controller does not own a renderer's page/reveal state; `NarrativeGame` additionally saves that, while standalone callers can use the dialogue ref's `save()` and `initialPlayback` on remount.
+`save()` returns a versioned object containing Ink JSON and display state. The compiled story fingerprint rejects incompatible saves. The controller does not own a renderer's page/reveal state: save that with the dialogue ref's `save()`, and pass it as `initialPlayback` on remount.
 
 ### Saves across story edits
 
@@ -124,12 +124,12 @@ flows.restore(save, { lenient: true }); // a save of an earlier version of the s
 
 ### Presets
 
-`preset` takes a built-in name or your own preset object, and sits beneath every other prop. Explicit props deep-merge over it, so any part of a preset can be tweaked. `InkStory`, `InkDialogue`, and `NarrativeGame`'s `dialogue` prop accept the same `preset`.
+`preset` takes a built-in name or your own preset object, and sits beneath every other prop. Explicit props deep-merge over it, so any part of a preset can be tweaked. `InkStory`, `InkDialogue`, and the `dialogue` prop of `GamePlayer` and `ScenePlayer` accept the same `preset`.
 
 ```tsx
 <DialogueBox preset="noir" text="Rain again." />
 <DialogueBox preset="noir" theme={{ accentColor: "#ffd166" }} nameplate={false} text="…" />
-<NarrativeGame definition={game} dialogue={{ preset: "visualNovel", speed: 24 }} />
+<GamePlayer session={session} dialogue={{ preset: "visualNovel", speed: 24 }} />
 ```
 
 Built-ins (`dialoguePresets`): `threeframe` (the package defaults), `parchment`, `visualNovel`, `terminal`, `subtitles`, `storybook`, `noir`, `topHud`, `chatBubble`, `royalFantasy`.
@@ -260,4 +260,4 @@ The pure helpers behind the component (`resolveDialogueStyle`, `layoutPanel`, `l
 
 With `clickAnywhere`, a click that lands on nothing in front of the box advances it, as a click on the box does: it shows the rest of a page that's still printing, then goes on. Choices still take their own click. An interactive object elsewhere on the canvas keeps its clicks to itself with `event.stopPropagation()`.
 
-The ref supports `advance`, `skip`, `choose`, and `save`. Skip still respects `allowFastSkip` and `paused`. Standalone `DialogueBox` does not announce text to assistive technology or capture global keyboard events; provide host controls or use `NarrativeGame`.
+The ref supports `advance`, `skip`, `choose`, and `save`. Skip still respects `allowFastSkip` and `paused`. Standalone `DialogueBox` does not announce text to assistive technology or capture global keyboard events; provide host controls, or use `GamePlayer` for the keyboard.

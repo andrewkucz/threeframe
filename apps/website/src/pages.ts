@@ -22,14 +22,6 @@ export const pages: Page[] = [
     load: () => import("./pages/GamePlayerPage"),
   },
   {
-    path: "narrative-game",
-    icon: "story",
-    label: "NarrativeGame",
-    package: "engine",
-    description: "Play a complete Ink story with scenes, characters, and dialogue.",
-    load: () => import("./pages/NarrativeGamePage"),
-  },
-  {
     path: "dialogue",
     icon: "ink",
     label: "Dialogue",

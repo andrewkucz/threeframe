@@ -4,7 +4,6 @@ import { transformWithOxc } from "vite-plus";
 import {
   code,
   componentExample,
-  gameSetup,
   jsx,
   printValue,
   sceneHost,
@@ -80,7 +79,6 @@ describe("copyable component examples", () => {
       sharedAssets,
       spineAssets(false),
       spineAssets(true),
-      gameSetup,
       sceneHost(),
       sceneHost({ font: false }),
       sceneHost({ background: "grid" }),

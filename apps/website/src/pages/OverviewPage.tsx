@@ -48,12 +48,12 @@ const packages = [
   },
   {
     name: "engine",
-    summary: "Complete players: game packages with menus, or a single Ink story.",
+    summary: "Complete players: game packages with menus, or scenes in your own interface.",
     requires: ["core", "ink", "spine", "game"],
     page: "game-player",
     parts: [
       ["Games", "GamePlayer", "StageView", "useGameSession"],
-      ["Stories", "NarrativeGame", "GameDefinition", "GameStage"],
+      ["Scenes", "ScenePlayer", "SceneCurtain", "defineCustomScene"],
     ],
   },
 ];

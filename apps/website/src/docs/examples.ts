@@ -125,34 +125,3 @@ export default function App() {
   );
 }`;
 }
-
-export const gameSetup = `${spineAssets(false)}
-
-import { inkSourceAsset } from "@threeframe/ink";
-import type { GameDefinition } from "@threeframe/engine";
-import source from "./story.ink?raw";
-
-export const game: GameDefinition = {
-  id: "the-last-light",
-  title: "The last light",
-  story: inkSourceAsset("the-last-light", source),
-  initialScene: "valley",
-  assets: [storyFont],
-  characters: {
-    scout: { asset: spineboy, animation: "idle" },
-    keeper: { asset: spineboy, animation: "idle" },
-  },
-  scenes: {
-    valley: {
-      background: valley,
-      characters: [{ id: "scout", position: [-185, -190, 0], scale: 0.62 }],
-    },
-    tower: {
-      background: tower,
-      characters: [
-        { id: "scout", position: [-255, -190, 0], scale: 0.6 },
-        { id: "keeper", position: [280, -175, -1], scale: 0.54, flipX: true },
-      ],
-    },
-  },
-};`;
