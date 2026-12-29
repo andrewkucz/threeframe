@@ -200,7 +200,8 @@ export function GamePlayer({
   );
 
   const onKeyDown = (event: React.KeyboardEvent) => {
-    if (!keyboard || event.repeat) return;
+    // With a modifier, a key is the browser's or the system's shortcut.
+    if (!keyboard || event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
     const target = event.target as HTMLElement;
     if (event.key === "Escape" && (playing || menu)) {
       event.preventDefault();
