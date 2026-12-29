@@ -6,6 +6,7 @@ import {
 import { useFrame, type ThreeElements } from "@react-three/fiber";
 import { useAsset, useDisposable, type Asset } from "@threeframe/core";
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef } from "react";
+import { AmbientPlayer, setTalking, type SpineAmbient } from "./ambient";
 import {
   applyAppearance,
   availableFlipSkins,
@@ -17,7 +18,8 @@ import {
 } from "./appearance";
 import type { SpineAppearance, SpineAssetData, SpineRig } from "./assets";
 import { slotTints, type SpineColors } from "./colors";
-import { playAnimation } from "./transitions";
+import { applyTracks, placeTracks, type PlayedTracks, type SpineTrack } from "./tracks";
+import { easeMix, playAnimation } from "./transitions";
 
 export interface SpineSpriteHandle {
   mesh: SkeletonMesh;
@@ -25,14 +27,6 @@ export interface SpineSpriteHandle {
   play: (animation: string, loop?: boolean, track?: number) => TrackEntry;
   queue: (animation: string, loop?: boolean, delay?: number, track?: number) => TrackEntry;
   clear: (track?: number, mix?: number) => void;
-}
-/** An animation blended above the base animation. Entries play on tracks 1, 2, … in order. */
-export interface SpineTrack {
-  animation: string;
-  loop?: boolean;
-  /** Blend weight from 0 to 1. */
-  alpha?: number;
-  timeScale?: number;
 }
 /** An animation queued after the base animation. */
 export interface SpineQueuedAnimation {
@@ -55,9 +49,11 @@ export interface SpineSpriteProps extends Omit<ThreeElements["group"], "ref"> {
    * Only tracks whose animation changes restart.
    */
   tracks?: readonly SpineTrack[];
+  /** Plays the asset's `talk` animation, e.g. while the character's line types out. */
+  talking?: boolean;
   paused?: boolean;
   timeScale?: number;
-  /** Default blend time in seconds when animations change. */
+  /** Default blend time in seconds when animations change. Blends ease in and out. */
   mixDuration?: number;
   /** Per-transition blend times, as `[from, to, seconds]`. */
   mixes?: readonly (readonly [from: string, to: string, seconds: number])[];
@@ -96,9 +92,10 @@ export const SpineSprite = forwardRef<SpineSpriteHandle, SpineSpriteProps>(funct
     loop = true,
     queue,
     tracks,
+    talking = false,
     paused = false,
     timeScale = 1,
-    mixDuration = 0.2,
+    mixDuration = 0.25,
     mixes,
     skin = asset.skin,
     attachments = asset.attachments,
@@ -138,9 +135,9 @@ export const SpineSprite = forwardRef<SpineSpriteHandle, SpineSpriteProps>(funct
       play: (name, looping = true, track = 0) =>
         playAnimation(mesh.state, track, name, looping, latest.current.transitions),
       queue: (name, looping = false, delay = 0, track = 0) =>
-        mesh.state.addAnimation(track, name, looping, delay),
+        easeMix(mesh.state.addAnimation(track, name, looping, delay)),
       clear: (track = 0, mix = 0.2) => {
-        mesh.state.setEmptyAnimation(track, mix);
+        easeMix(mesh.state.setEmptyAnimation(track, mix));
       },
     }),
     [mesh],
@@ -178,45 +175,35 @@ export const SpineSprite = forwardRef<SpineSpriteHandle, SpineSpriteProps>(funct
     if (base) {
       playAnimation(mesh.state, 0, base, loop, latest.current.transitions);
       for (const entry of JSON.parse(queueKey) as SpineQueuedAnimation[])
-        mesh.state.addAnimation(0, entry.animation, entry.loop ?? false, entry.delay ?? 0);
+        easeMix(mesh.state.addAnimation(0, entry.animation, entry.loop ?? false, entry.delay ?? 0));
     } else {
       mesh.state.clearTrack(0);
       mesh.skeleton.setupPose();
     }
     mesh.update(0);
   }, [mesh, base, loop, queueKey]);
-  const trackKey = JSON.stringify(heldTracks);
+  // `holdAnimations` puts the held ones none of `tracks` play at the end; those get their own tracks.
+  const own = tracks?.length ?? 0;
+  const trackKey = JSON.stringify([heldTracks.slice(0, own), heldTracks.slice(own)]);
   // The tracks last applied to this mesh, so unchanged tracks keep playing.
-  const applied = useRef<{ mesh: SkeletonMesh; tracks: SpineTrack[] } | null>(null);
+  const applied = useRef<{ mesh: SkeletonMesh; tracks: PlayedTracks } | null>(null);
   useEffect(() => {
-    const next = JSON.parse(trackKey) as SpineTrack[];
-    const previous = applied.current?.mesh === mesh ? applied.current.tracks : [];
-    const { state } = mesh;
-    next.forEach((track, i) => {
-      const before = previous[i];
-      if (
-        !before ||
-        before.animation !== track.animation ||
-        (before.loop ?? true) !== (track.loop ?? true)
-      )
-        playAnimation(
-          state,
-          i + 1,
-          track.animation,
-          track.loop ?? true,
-          latest.current.transitions,
-        );
-      for (let entry = state.getTrack(i + 1); entry; entry = entry.next) {
-        entry.alpha = Math.min(1, Math.max(0, track.alpha ?? 1));
-        entry.timeScale = Math.max(0, track.timeScale ?? 1);
-      }
-    });
-    // Mixing out to an empty animation returns keyed bones and slots to the setup pose.
-    for (let i = next.length; i < previous.length; i++)
-      state.setEmptyAnimation(i + 1, state.data.defaultMix);
+    const [mine, held] = JSON.parse(trackKey) as [SpineTrack[], SpineTrack[]];
+    const previous = applied.current?.mesh === mesh ? applied.current.tracks : undefined;
+    const next = placeTracks(mine, held, previous);
+    applyTracks(mesh.state, next, previous, latest.current.transitions);
     applied.current = { mesh, tracks: next };
     mesh.update(0);
   }, [mesh, trackKey]);
+  useEffect(() => {
+    setTalking(mesh.state, asset.talk, talking);
+  }, [mesh, asset.talk, talking]);
+  const ambientKey = JSON.stringify(asset.ambient ?? []);
+  const ambient = useMemo(
+    () => new AmbientPlayer(mesh.state, JSON.parse(ambientKey) as SpineAmbient[]),
+    [mesh, ambientKey],
+  );
+  useEffect(() => () => ambient.stop(), [ambient]);
   const skinKey = JSON.stringify(skin ?? null);
   // While flipped, the asset's flip skins for the worn skins go on last, so they win.
   // (Ones this skeleton doesn't have are skipped, so several views of a character can share them.)
@@ -255,7 +242,10 @@ export const SpineSprite = forwardRef<SpineSpriteHandle, SpineSpriteProps>(funct
     mesh.update(0);
   }, [mesh, flipX, flipY, tint, opacity]);
   useFrame((_, delta) => {
-    if (!paused) mesh.update(Math.min(delta, 0.1) * Math.max(0, timeScale));
+    if (paused) return;
+    const step = Math.min(delta, 0.1) * Math.max(0, timeScale);
+    ambient.update(step);
+    mesh.update(step);
   });
   return (
     <group {...props}>

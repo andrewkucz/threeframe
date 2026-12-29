@@ -43,6 +43,13 @@ export interface SpriteDefinition {
   /** Animations held while a skin or folder is worn, e.g. `{ "accessories/chestbind": "pose/behind-back" }`. */
   holds?: Readonly<Record<string, string>>;
   /**
+   * Short animations played now and then while the character is on stage, such as a blink, each
+   * with the range of seconds to wait between plays.
+   */
+  ambient?: readonly { animation: string; every: readonly [min: number, max: number] }[];
+  /** A loop of mouth shapes played while the character's line types out. */
+  talk?: string;
+  /**
    * Other drawings of the character, e.g. from the side or from behind, in the order the character
    * turns to their right (`>>> turn`). The first is where characters start. Each view's skeleton
    * shares the sprite's skin, slot and color group names, so the character's look carries over.
@@ -390,6 +397,23 @@ export function validateManifest(value: unknown, files?: readonly string[]): Man
           (!isRecord(holds) || !Object.values(holds).every((name) => typeof name === "string"))
         )
           error(`${at}.sprite.holds`, "Expected { skin-or-folder: animation }.");
+        const ambient = character.sprite.ambient;
+        if (
+          ambient !== undefined &&
+          (!Array.isArray(ambient) ||
+            !ambient.every(
+              (entry: unknown) =>
+                isRecord(entry) &&
+                typeof entry.animation === "string" &&
+                Array.isArray(entry.every) &&
+                entry.every.length === 2 &&
+                entry.every.every((value) => typeof value === "number" && value >= 0) &&
+                entry.every[0] <= entry.every[1],
+            ))
+        )
+          error(`${at}.sprite.ambient`, "Expected [{ animation, every: [min, max] }, ...].");
+        if (character.sprite.talk !== undefined && typeof character.sprite.talk !== "string")
+          error(`${at}.sprite.talk`, "Expected an animation name.");
         const views = character.sprite.views;
         if (views !== undefined && !Array.isArray(views))
           error(`${at}.sprite.views`, "Expected [{ name, skeleton?, atlas?, flip? }, ...].");

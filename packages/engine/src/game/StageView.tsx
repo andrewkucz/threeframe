@@ -89,6 +89,8 @@ export interface StageViewProps {
   /** Where the world's files are; plain URLs by default. */
   source?: FileSource;
   stage: StageState;
+  /** Whose line is typing out, by character id: they play their sprite's `talk` animation. */
+  speaking?: string | null;
   paused?: boolean;
   /**
    * Problems such as skins or animations a sprite doesn't have. The stage skips them rather than
@@ -108,6 +110,7 @@ export function StageView({
   world,
   source,
   stage,
+  speaking = null,
   paused = false,
   onWarning,
   effects,
@@ -201,6 +204,7 @@ export function StageView({
               world={world}
               source={source}
               character={character}
+              talking={character.visible && character.id === speaking}
               paused={paused}
               width={width}
               height={height}
@@ -245,6 +249,7 @@ function StageActor({
   world,
   source,
   character,
+  talking = false,
   paused,
   width,
   height,
@@ -254,6 +259,7 @@ function StageActor({
   world: StageWorld;
   source?: FileSource;
   character: StageCharacter;
+  talking?: boolean;
   paused: boolean;
   width: number;
   height: number;
@@ -267,6 +273,7 @@ function StageActor({
       asset={asset}
       world={world}
       character={character}
+      talking={talking}
       paused={paused}
       width={width}
       height={height}
@@ -283,6 +290,8 @@ export interface CharacterSpriteProps extends Partial<Omit<StageCharacter, "id" 
   source?: FileSource;
   /** A world character with a sprite. */
   id: string;
+  /** Plays the sprite's `talk` animation. */
+  talking?: boolean;
   paused?: boolean;
   onWarning?: (message: string) => void;
   /** Called with the sprite once it is ready. */
@@ -298,6 +307,7 @@ export function CharacterSprite({
   world,
   source,
   id,
+  talking = false,
   paused = false,
   onWarning,
   onReady,
@@ -330,6 +340,7 @@ export function CharacterSprite({
         asset={asset}
         world={world}
         character={character}
+        talking={talking}
         paused={paused}
         width={width}
         height={height}
@@ -344,6 +355,7 @@ function SpriteActor({
   asset,
   world,
   character,
+  talking = false,
   paused,
   width,
   height,
@@ -353,6 +365,7 @@ function SpriteActor({
   asset: SpineAsset;
   world: StageWorld;
   character: StageCharacter;
+  talking?: boolean;
   paused: boolean;
   width: number;
   height: number;
@@ -525,6 +538,7 @@ function SpriteActor({
         loop={character.loop}
         queue={queue}
         tracks={tracks}
+        talking={talking}
         paused={paused}
         flipX={character.flip !== viewFlip}
         onReady={(handle) => {

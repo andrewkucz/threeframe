@@ -28,7 +28,7 @@ Props react to changes:
 - `animation`, `loop` (true): the base animation on track 0.
 - `queue`: `{ animation, loop?, delay? }[]` played after the base animation, in order.
 - `tracks`: `{ animation, loop?, alpha?, timeScale? }[]` blended above the base on tracks 1, 2, … (an aim, a blink, a held pose). Only tracks whose animation or `loop` changes restart; the others keep playing.
-- `mixDuration` (0.2 seconds) and `mixes`: `[from, to, seconds][]` per-transition blend times.
+- `mixDuration` (0.25 seconds, eased in and out) and `mixes`: `[from, to, seconds][]` per-transition blend times.
 - `paused` (false), `timeScale` (1); animation advances in `useFrame`, with frame deltas capped at 0.1 seconds to prevent large background-tab jumps.
 - `skin`: one name, or several combined in order into one skin for mix-and-match outfits.
 - `attachments`: slot attachment overrides by slot name, `{ [slot]: placeholder | null }` (`null` hides the slot). Applied with `skeleton.setAttachment` after the skin's setup pose and reapplied when the skin changes; animations that key a slot still override it.
@@ -121,6 +121,23 @@ spineAsset({
 ```
 
 A via can be a held pose (a single key, which the track holds for its mix duration) or a transition animation that starts on `from`'s pose and ends on `to`'s. Transition animations can also key the moment a part changes layer, such as hands moving from front slots to slots behind the body. `playAnimation(state, track, animation, loop, transitions)` does the same for imperative use.
+
+## Ambient and talk animations
+
+A character who only loops an idle looks like a cutout. List short animations to play now and then as `ambient`, each with a range of seconds to wait between plays, and a mouth loop to play while they speak as `talk`:
+
+```tsx
+const heroine = spineAsset({
+  skeleton,
+  atlas,
+  ambient: [{ animation: "blink", every: [2.5, 6] }],
+  talk: "talk",
+});
+
+<SpineSprite asset={heroine} animation="idle" tracks={[{ animation: "smile" }]} talking={typing} />;
+```
+
+An ambient animation waits while anything else animates the same parts, so a blink never opens eyes that an expression holds shut. When the talking stops, the expression's mouth shows again. Both play on tracks above `tracks` (`TALK_TRACK`, `AMBIENT_TRACK` and up), and ones the skeleton lacks are skipped. Snapshots don't play them. On a stage, `ScenePlayer` sets `talking` for the speaker while their line types out.
 
 ## Bone anchors
 
@@ -226,7 +243,7 @@ Groups with a `default` apply when nothing is chosen. `presets` are named choice
 
 `resolveSkin(data, names)` returns the same runtime `Skin` the sprite uses (default skin, a single skin, or a new combined skin) for imperative use with `mesh.skeleton.setSkin`. Removing an overlay track mixes it out to an empty animation, so slots and bones it keyed return to the setup pose.
 
-Declarative `animation`/`queue` changes override track 0, and `tracks` own tracks 1…n. An imperative animation persists until the relevant declarative props change. Higher tracks remain available through the handle or the raw mesh/state. Removing the `animation` prop resets to the setup pose. Invalid animation/skin names are reported by the runtime; wrap standalone scenes in an error boundary.
+Declarative `animation`/`queue` changes override track 0, `tracks` own tracks 1…n, and held animations that no track plays go on `HOLD_TRACK` (20) and up. An imperative animation persists until the relevant declarative props change. Higher tracks remain available through the handle or the raw mesh/state. Removing the `animation` prop resets to the setup pose. Invalid animation/skin names are reported by the runtime; wrap standalone scenes in an error boundary.
 
 Three 0.184 is pinned as the shared peer because the installed Spine runtime declares `<0.185`. The material is unlit and preserves the runtime's atlas blending parameters. This wrapper uses ordinary R3F mesh hit testing; it does not expose per-slot hit regions.
 

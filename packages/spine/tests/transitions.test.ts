@@ -56,6 +56,22 @@ function queued(state: AnimationState, track: number) {
   return entries;
 }
 
+describe("playAnimation blends", () => {
+  it("ease in and out, passing the middle at the halfway point", () => {
+    const state = stateWith(0.4, "pose/side");
+    playAnimation(state, 1, "pose/crossed");
+    const arm = skeleton.findBone("arm")!;
+    const at = (seconds: number) => {
+      advance(state, seconds);
+      return arm.appliedPose.rotation;
+    };
+    at(0);
+    expect(at(0.1)).toBeCloseTo(90 * 0.15625, 1);
+    expect(at(0.1)).toBeCloseTo(45, 1);
+    expect(at(0.2)).toBeCloseTo(90, 1);
+  });
+});
+
 describe("transitionPath", () => {
   it("lists the animations between two others, or none", () => {
     expect(transitionPath(transitions, "pose/crossed", "pose/back")).toEqual([

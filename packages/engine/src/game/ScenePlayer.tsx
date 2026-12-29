@@ -146,6 +146,10 @@ export function ScenePlayer({
   const talkKey = snapshot.custom
     ? `custom:${snapshot.custom.handle.id}:${snapshot.custom.talkId}`
     : `${controller?.storyId}:${controller?.flow ?? ""}:${String(scene?.id)}`;
+  // Whoever's line is typing out plays their talk animation.
+  const [typing, setTyping] = useState<string | null>(null);
+  const talking = !!(scene && talk && snapshot.stage.dialogue.visible && !hideDialogue && !covered);
+  const { onDisplayChange } = dialogueOptions;
   const report = (error: Error) => onSceneError?.(error);
 
   // Once the curtain has covered the screen, it stays closed until the new stage's backdrop and
@@ -192,6 +196,7 @@ export function ScenePlayer({
                   world={world}
                   source={source}
                   stage={snapshot.stage}
+                  speaking={talking ? typing : null}
                   paused={paused}
                   effects={effects}
                   onWarning={onWarning}
@@ -210,7 +215,7 @@ export function ScenePlayer({
                   )}
                   {children}
                 </StageView>
-                {scene && talk && snapshot.stage.dialogue.visible && !hideDialogue && !covered && (
+                {talking && (
                   <InkDialogue
                     key={talkKey}
                     {...dialogueOptions}
@@ -218,6 +223,10 @@ export function ScenePlayer({
                     ref={dialogueRef}
                     paused={paused}
                     onError={onError}
+                    onDisplayChange={(display) => {
+                      setTyping(display.printing ? (talk?.getSnapshot().speaker ?? null) : null);
+                      onDisplayChange?.(display);
+                    }}
                   />
                 )}
               </Suspense>

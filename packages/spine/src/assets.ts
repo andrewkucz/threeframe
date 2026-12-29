@@ -15,6 +15,7 @@ import {
   type Asset,
   type FileSource,
 } from "@threeframe/core";
+import type { SpineAmbient } from "./ambient";
 import type { SpineColorGroups, SpineColors } from "./colors";
 import type { SpineFlipSkins, SpineSlotHides } from "./skins";
 import type { SpineHolds, SpineTransition } from "./transitions";
@@ -55,6 +56,10 @@ export interface SpineRig {
    * animation, if it is one) play `pose/behind-back`, and adds that track if none plays a pose.
    */
   holds?: SpineHolds;
+  /** Short animations played now and then while a sprite is shown, such as a blink. */
+  ambient?: readonly SpineAmbient[];
+  /** A loop (mouth shapes) played while a sprite is `talking`, over any expression. */
+  talk?: string;
 }
 export interface SpineSource extends SpineAppearance, SpineRig {
   skeleton: string;
@@ -103,6 +108,8 @@ export function spineAsset({
   flipSkins,
   transitions,
   holds,
+  ambient,
+  talk,
 }: SpineSource): SpineAsset {
   return {
     skin,
@@ -113,6 +120,8 @@ export function spineAsset({
     flipSkins,
     transitions,
     holds,
+    ambient,
+    talk,
     key: `spine:${format}:${scale}:${sourceKey(source)}${skeleton}:${atlas}`,
     async load(signal) {
       const readSkeleton = async (): Promise<string | ArrayBuffer> => {

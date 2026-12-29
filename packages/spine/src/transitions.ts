@@ -1,4 +1,8 @@
-import type { AnimationState, TrackEntry } from "@esotericsoftware/spine-threejs";
+import {
+  Interpolation,
+  type AnimationState,
+  type TrackEntry,
+} from "@esotericsoftware/spine-threejs";
 
 /**
  * Animations a track plays on its way from one animation to another, in order: poses to pass
@@ -17,11 +21,18 @@ export function transitionPath(
   return transitions?.find(([a, b]) => a === from && b === to)?.[2] ?? [];
 }
 
+/** Blends into an entry with an ease in and out: Spine's default blend is linear, which looks stiff. */
+export function easeMix(entry: TrackEntry): TrackEntry {
+  entry.setMixInterpolation(Interpolation.smooth);
+  return entry;
+}
+
 /**
  * Sets `animation` on a track, first playing any `transitions` from the animation the track is
  * playing now. Each step is fully mixed in and played to its end before the next one starts.
  * Steps the skeleton has no animation for are skipped, so skeletons that share a rig (a character
- * drawn from several angles) can share its transitions. Returns the entry for `animation`.
+ * drawn from several angles) can share its transitions. Blends ease in and out.
+ * Returns the entry for `animation`.
  */
 export function playAnimation(
   state: AnimationState,
@@ -34,14 +45,14 @@ export function playAnimation(
   const via = transitionPath(transitions, state.getTrack(track)?.animation?.name, animation).filter(
     (name) => !!skeleton.findAnimation(name),
   );
-  if (!via.length) return state.setAnimation(track, animation, loop);
-  let entry = state.setAnimation(track, via[0], false);
+  if (!via.length) return easeMix(state.setAnimation(track, animation, loop));
+  let entry = easeMix(state.setAnimation(track, via[0], false));
   for (const [i, name] of [...via.slice(1), animation].entries()) {
     const duration = entry.animationEnd - entry.animationStart;
     // Delays count from the previous entry's start; a tiny one stands in for 0, which Spine reads
     // as "when the previous entry completes, minus the mix".
     const delay = Math.max(entry.mixDuration, duration, 1e-4);
-    entry = state.addAnimation(track, name, i === via.length - 1 ? loop : false, delay);
+    entry = easeMix(state.addAnimation(track, name, i === via.length - 1 ? loop : false, delay));
   }
   return entry;
 }
@@ -67,7 +78,7 @@ export function heldAnimations(
 }
 
 /** An animation's editor folder with a trailing slash (`pose/` for `pose/crossed`), or "". */
-const folderOf = (name: string) => name.slice(0, name.lastIndexOf("/") + 1);
+export const folderOf = (name: string) => name.slice(0, name.lastIndexOf("/") + 1);
 
 /**
  * Applies held animations to a list of animation names (e.g. the overlay tracks): each held
